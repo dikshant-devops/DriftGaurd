@@ -7,6 +7,7 @@
 #     DRIFTGUARD_VERSION      release tag, or "latest" (default: latest)
 #     DRIFTGUARD_INSTALL_DIR  install directory (default: /usr/local/bin)
 #     DRIFTGUARD_BASE_URL     override the full base URL of the assets (advanced)
+#     DRIFTGUARD_INSECURE_SKIP_VERIFY=1  install without checksums.txt (air-gapped mirrors only)
 set -euo pipefail
 
 REPO="${DRIFTGUARD_REPO:-dikshant-devops/DriftGaurd}"
@@ -50,11 +51,29 @@ trap 'rm -rf "$tmp"' EXIT
 echo "Downloading ${url}"
 curl -fsSL "$url" -o "$tmp/driftguard"
 
-if curl -fsSL "$sums" -o "$tmp/checksums.txt" 2>/dev/null; then
-	echo "Verifying checksum"
-	(cd "$tmp" && grep " ${asset}\$" checksums.txt | sed "s/${asset}/driftguard/" | shasum -a 256 -c -)
+# Integrity is mandatory: no checksum, no install. (DRIFTGUARD_INSECURE_SKIP_VERIFY=1
+# exists only for air-gapped mirrors that serve no checksums.txt.)
+if curl -fsSL "$sums" -o "$tmp/checksums.txt"; then
+	expected="$(awk -v a="$asset" '$2 == a || $2 == "*"a {print $1}' "$tmp/checksums.txt")"
+	if [ -z "$expected" ]; then
+		echo "error: ${asset} is not listed in checksums.txt; refusing to install" >&2
+		exit 1
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		actual="$(sha256sum "$tmp/driftguard" | awk '{print $1}')"
+	else
+		actual="$(shasum -a 256 "$tmp/driftguard" | awk '{print $1}')"
+	fi
+	if [ "$expected" != "$actual" ]; then
+		echo "error: checksum mismatch for ${asset} (expected ${expected}, got ${actual}); refusing to install" >&2
+		exit 1
+	fi
+	echo "Checksum verified (sha256 ${actual})"
+elif [ "${DRIFTGUARD_INSECURE_SKIP_VERIFY:-}" = "1" ]; then
+	echo "warning: checksums.txt unavailable and DRIFTGUARD_INSECURE_SKIP_VERIFY=1; installing UNVERIFIED binary" >&2
 else
-	echo "warning: checksums.txt not found; skipping verification" >&2
+	echo "error: could not download ${sums}; refusing to install an unverified binary" >&2
+	exit 1
 fi
 
 chmod +x "$tmp/driftguard"

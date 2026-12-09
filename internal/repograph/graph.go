@@ -288,3 +288,12 @@ func joinRel(dir, name string) string {
 	}
 	return dir + "/" + name
 }
+
+// ParseModule parses one module directory on its own (e.g. a freshly
+// generated module that nothing calls yet) so it can be linted.
+func ParseModule(root, dir string) (*Config, []string) {
+	root, _ = filepath.Abs(root)
+	b := &builder{root: root, g: &Graph{Modules: map[string]*Config{}, Hashes: map[string]string{}}, seen: map[string]bool{}}
+	cfg := b.config(filepath.Join(root, filepath.FromSlash(dir)))
+	return cfg, b.g.Notes
+}

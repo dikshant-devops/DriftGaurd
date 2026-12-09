@@ -249,3 +249,11 @@ func isGitOrURL(s string) bool {
 		strings.HasPrefix(s, "bitbucket.org/") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") ||
 		strings.HasPrefix(s, "s3::") || strings.HasPrefix(s, "gcs::")
 }
+
+// CheckModule runs the module-level built-in rules on one parsed module.
+func CheckModule(cfg *repograph.Config, dir string) findings.Report {
+	c := checker{}
+	c.config(cfg, dir, true)
+	c.rep.Sort()
+	return c.rep
+}
