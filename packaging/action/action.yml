@@ -1,33 +1,59 @@
 name: "DriftGuard"
-description: "Detect IaC drift (Terraform/OpenTofu/Terragrunt/Pulumi/CloudFormation) — notify-only, never applies."
+description: "IaC drift harness for Terraform/OpenTofu/Terragrunt — detect drift, or open a PR that makes code match live infra. Never applies."
 branding:
   icon: "shield"
   color: "purple"
 
 inputs:
+  mode:
+    description: "detect (report drift) | fix (codify drift for one component and open a PR whose plan shows 0 changes)."
+    default: "detect"
   path:
-    description: "Path to the IaC folder."
+    description: "Path to the IaC repository root."
     default: "."
-  output:
-    description: "Report format: table | json | markdown | sarif | junit."
-    default: "sarif"
-  report-file:
-    description: "File to write the report to."
-    default: "driftguard.sarif"
   version:
     description: "DriftGuard version to install (tag or 'latest')."
     default: "latest"
+  # detect mode
+  output:
+    description: "detect: report format (table | json | markdown | sarif | junit)."
+    default: "sarif"
+  report-file:
+    description: "detect: file to write the report to."
+    default: "driftguard.sarif"
   new-only:
-    description: "Only fail on drift that is new relative to the baseline."
+    description: "detect: only fail on drift that is new relative to the baseline."
     default: "false"
   fail-on-drift:
-    description: "Fail the step when drift is detected (exit 2)."
+    description: "detect: fail the step when drift is detected (exit 2)."
     default: "true"
+  # fix mode
+  component:
+    description: "fix: component to codify (glob on component or unit dir, e.g. network/vpc)."
+    default: ""
+  env:
+    description: "fix: environment to scope to (e.g. prod)."
+    default: ""
+  cloud:
+    description: "fix: aws | gcp. Configure READ-ONLY credentials first (aws-actions/configure-aws-credentials with a read-only role, or google-github-actions/auth with a viewer service account)."
+    default: "aws"
+  gcp-project:
+    description: "fix (gcp): project to verify read-only permissions against."
+    default: ""
+  state-bucket:
+    description: "fix: state bucket to verify (no write access, can read)."
+    default: ""
+  base:
+    description: "fix: PR target branch (default: the checked-out branch)."
+    default: ""
+  draft-on-partial:
+    description: "fix: open a draft PR even when some drift needs a human."
+    default: "false"
 
 outputs:
   exit-code:
-    description: "DriftGuard's exit code (0 clean, 2 drift, 1 error)."
-    value: ${{ steps.detect.outputs.exit-code }}
+    description: "DriftGuard's exit code (0 clean/converged, 2 drift remains, 1 error)."
+    value: ${{ steps.run.outputs.exit-code }}
 
 runs:
   using: "composite"
@@ -39,20 +65,54 @@ runs:
         DRIFTGUARD_INSTALL_DIR: ${{ runner.temp }}/driftguard-bin
       run: |
         mkdir -p "$DRIFTGUARD_INSTALL_DIR"
-        curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | sh
-    - name: Detect drift
-      id: detect
+        curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | bash
+        echo "$DRIFTGUARD_INSTALL_DIR" >> "$GITHUB_PATH"
+    - name: Run DriftGuard
+      id: run
       shell: bash
+      env:
+        DG_MODE: ${{ inputs.mode }}
+        DG_PATH: ${{ inputs.path }}
+        DG_OUTPUT: ${{ inputs.output }}
+        DG_REPORT: ${{ inputs.report-file }}
+        DG_NEW_ONLY: ${{ inputs.new-only }}
+        DG_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        DG_COMPONENT: ${{ inputs.component }}
+        DG_ENV: ${{ inputs.env }}
+        DG_CLOUD: ${{ inputs.cloud }}
+        DG_GCP_PROJECT: ${{ inputs.gcp-project }}
+        DG_STATE_BUCKET: ${{ inputs.state-bucket }}
+        DG_BASE: ${{ inputs.base }}
+        DG_DRAFT: ${{ inputs.draft-on-partial }}
       run: |
-        export PATH="${{ runner.temp }}/driftguard-bin:$PATH"
-        args=(detect --path "${{ inputs.path }}" --output "${{ inputs.output }}")
-        [ "${{ inputs.new-only }}" = "true" ] && args+=(--new-only)
         set +e
-        driftguard "${args[@]}" > "${{ inputs.report-file }}"
+        if [ "$DG_MODE" = "fix" ]; then
+          if [ -z "$DG_COMPONENT" ]; then echo "fix mode needs the 'component' input" >&2; exit 1; fi
+          driftguard init --path "$DG_PATH" || exit 1
+          auth=(auth "$DG_CLOUD" --name ci)
+          [ -n "$DG_STATE_BUCKET" ] && auth+=(--state-bucket "$DG_STATE_BUCKET")
+          if [ "$DG_CLOUD" = "aws" ]; then
+            auth+=(--web-identity)
+          else
+            auth+=(--wif-config "$GOOGLE_APPLICATION_CREDENTIALS" --project "$DG_GCP_PROJECT")
+          fi
+          driftguard "${auth[@]}" || exit 1   # refuses unless the identity is read-only
+          args=(ci --path "$DG_PATH" --component "$DG_COMPONENT" --pr)
+          [ -n "$DG_ENV" ] && args+=(--env "$DG_ENV")
+          [ -n "$DG_BASE" ] && args+=(--base "$DG_BASE")
+          [ "$DG_DRAFT" = "true" ] && args+=(--draft-on-partial)
+          driftguard "${args[@]}"
+          code=$?
+          echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = "1" ] && exit 1
+          exit 0
+        fi
+        args=(detect --path "$DG_PATH" --output "$DG_OUTPUT")
+        [ "$DG_NEW_ONLY" = "true" ] && args+=(--new-only)
+        driftguard "${args[@]}" > "$DG_REPORT"
         code=$?
-        set -e
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
-        echo "DriftGuard exited $code (0 clean, 2 drift, 1 error). Report: ${{ inputs.report-file }}"
+        echo "DriftGuard exited $code (0 clean, 2 drift, 1 error). Report: $DG_REPORT"
         if [ "$code" = "1" ]; then exit 1; fi
-        if [ "$code" = "2" ] && [ "${{ inputs.fail-on-drift }}" = "true" ]; then exit 2; fi
+        if [ "$code" = "2" ] && [ "$DG_FAIL_ON_DRIFT" = "true" ]; then exit 2; fi
         exit 0

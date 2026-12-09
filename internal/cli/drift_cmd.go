@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"driftguard/internal/backup"
+	"driftguard/internal/cloudauth"
 	"driftguard/internal/config"
 	"driftguard/internal/drift"
 	"driftguard/internal/engine"
@@ -36,26 +38,55 @@ type driftResult struct {
 	Imports []resolve.Resolution
 }
 
+// driftOpts are the inputs to one drift run (shared by `drift` and `ci`).
+type driftOpts struct {
+	Path        string
+	Sel         inventory.Selector
+	RF          runnerFlags
+	MaxAttempts int
+	Preview     bool
+	UseLLM      bool
+	SkipLint    bool
+	ImportIDs   map[string]string
+}
+
+// driftReport is the structured outcome of a drift run.
+type driftReport struct {
+	Root       string
+	Graph      *repograph.Graph
+	Identity   cloudauth.Result
+	Results    []driftResult
+	Before     findings.Report
+	Introduced []findings.Finding
+	HadError   bool
+	GateFailed bool
+}
+
+func (r *driftReport) outcomes() []loop.Outcome {
+	out := make([]loop.Outcome, 0, len(r.Results))
+	for _, res := range r.Results {
+		out = append(out, res.Outcome)
+	}
+	return out
+}
+
+// Edited reports whether any file was (or, in preview, would be) changed.
+func (r *driftReport) Edited() bool { return anyEdits(r.Results) }
+
+// Converged reports whether every unit ended with a plan showing 0 changes.
+func (r *driftReport) Converged() bool {
+	return !r.HadError && !r.GateFailed && !anyUnresolved(r.outcomes())
+}
+
 func runDrift(ctx context.Context, args []string) error {
 	fs := defaultApp.flagSet("drift")
 	var o CommonOpts
 	bindCommon(fs, &o)
-	var sel inventory.Selector
-	bindSelector(fs, &sel)
-	var rf runnerFlags
-	bindRunnerFlags(fs, &rf)
-	var (
-		maxAttempts int
-		preview     bool
-		useLLM      bool
-		skipLint    bool
-		importIDs   stringSliceFlag
-	)
-	fs.IntVar(&maxAttempts, "max-attempts", 3, "max codify -> fmt/validate/plan iterations per unit")
-	fs.BoolVar(&preview, "preview", false, "show the exact edits as a unified diff; write nothing")
-	fs.BoolVar(&useLLM, "llm", false, "consult the configured model for drift the deterministic codifier cannot place (redacted)")
-	fs.BoolVar(&skipLint, "skip-lint", false, "skip the lint gate (NOT recommended; the gate blocks edits that introduce errors)")
-	fs.Var(&importIDs, "import-id", "ADDRESS=ID: write an import{} block for a resource the plan would create but that already exists (repeatable)")
+	opts := driftOpts{}
+	bindSelector(fs, &opts.Sel)
+	bindRunnerFlags(fs, &opts.RF)
+	var importIDs stringSliceFlag
+	bindDriftFlags(fs, &opts, &importIDs)
 	fs.Usage = func() {
 		fmt.Fprint(defaultApp.errOut, "Usage: driftguard drift [--path DIR] [--env E] [--component C] [--preview] [--max-attempts N] [--import-id ADDR=ID] [--llm] [--var-file F] [--backend-config C]\n\n"+
 			"For each selected unit (dependency order): runs a normal plan against the\n"+
@@ -64,7 +95,8 @@ func runDrift(ctx context.Context, args []string) error {
 			"module argument, Terragrunt input) — only when nothing else reads that value.\n"+
 			"Then fmt + validate + lint + plan again, until the plan shows 0 changes.\n"+
 			"Imports are written as import{} blocks into dg-imports.tf, never into state.\n"+
-			"NEVER applies. Requires 'driftguard init'. Review with 'git diff'; undo with 'driftguard revert'.\n"+
+			"NEVER applies. Requires 'driftguard init' and a verified read-only identity\n"+
+			"('driftguard auth'). Review with 'git diff'; undo with 'driftguard revert'.\n"+
 			"Exit: 0 = converged (plan shows 0 changes), 2 = drift remains, 1 = error.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
@@ -78,43 +110,63 @@ func runDrift(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	root, err := filepath.Abs(o.Path)
+	opts.Path, opts.ImportIDs = o.Path, ids
+
+	rep, err := executeDrift(ctx, opts)
 	if err != nil {
 		return err
 	}
-	g, err := repograph.Require(o.Path)
+	return printDrift(rep, opts, o.Output)
+}
+
+func bindDriftFlags(fs *flag.FlagSet, opts *driftOpts, importIDs *stringSliceFlag) {
+	fs.IntVar(&opts.MaxAttempts, "max-attempts", 3, "max codify -> fmt/validate/plan iterations per unit")
+	fs.BoolVar(&opts.Preview, "preview", false, "show the exact edits as a unified diff; write nothing")
+	fs.BoolVar(&opts.UseLLM, "llm", false, "consult the configured model for drift the deterministic codifier cannot place (redacted)")
+	fs.BoolVar(&opts.SkipLint, "skip-lint", false, "skip the lint gate (NOT recommended; the gate blocks edits that introduce errors)")
+	fs.Var(importIDs, "import-id", "ADDRESS=ID: write an import{} block for a resource the plan would create but that already exists (repeatable)")
+}
+
+// executeDrift runs the full harness loop for the selected units and returns a
+// structured report; it never prints the summary (callers do).
+func executeDrift(ctx context.Context, opts driftOpts) (*driftReport, error) {
+	root, err := filepath.Abs(opts.Path)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	g, err := repograph.Require(opts.Path)
+	if err != nil {
+		return nil, err
 	}
 	if stale := g.Stale(root); len(stale) > 0 {
-		return fmt.Errorf("repository graph is stale (%d file(s) changed since init, e.g. %s); re-run 'driftguard init' so drift is codified in the right place", len(stale), stale[0])
+		return nil, fmt.Errorf("repository graph is stale (%d file(s) changed since init, e.g. %s); re-run 'driftguard init' so drift is codified in the right place", len(stale), stale[0])
 	}
 	switch g.Tool {
 	case "terraform", "opentofu", "terragrunt", "mixed":
 	default:
-		return fmt.Errorf("drift codify supports Terraform/OpenTofu/Terragrunt; this repo is %q (use 'driftguard resolve')", g.Tool)
+		return nil, fmt.Errorf("drift codify supports Terraform/OpenTofu/Terragrunt; this repo is %q (use 'driftguard resolve')", g.Tool)
 	}
-	inv, err := loadOrBuildInventory(o.Path)
+	inv, err := loadOrBuildInventory(opts.Path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	invUnits := map[string]inventory.Unit{}
 	for _, u := range inv.Units {
 		invUnits[u.Dir] = u
 	}
-	units := g.Select(sel)
+	units := g.Select(opts.Sel)
 	if len(units) == 0 {
-		return fmt.Errorf("no units match the selection")
+		return nil, fmt.Errorf("no units match the selection")
 	}
+	rep := &driftReport{Root: root, Graph: g}
 
 	// Mandatory: prove the cloud identity is read-only and make it the only
 	// credentials terraform/terragrunt can see. No verified identity, no plan.
-	idRes, err := requireReadOnly(ctx)
-	if err != nil {
-		return err
+	if rep.Identity, err = requireReadOnly(ctx); err != nil {
+		return nil, err
 	}
-	fmt.Fprintf(defaultApp.errOut, "using verified read-only %s identity %s\n", idRes.Cloud, idRes.Principal)
-	for _, w := range idRes.Warnings {
+	fmt.Fprintf(defaultApp.errOut, "using verified read-only %s identity %s\n", rep.Identity.Cloud, rep.Identity.Principal)
+	for _, w := range rep.Identity.Warnings {
 		fmt.Fprintf(defaultApp.errOut, "warning: %s\n", w)
 	}
 
@@ -123,16 +175,15 @@ func runDrift(ctx context.Context, args []string) error {
 	if x, xerr := newToolExec(); xerr == nil {
 		gateOpt.Exec = x
 	}
-	var before findings.Report
-	if !skipLint {
-		before = lint.Gate(ctx, g, root, units, gateOpt)
+	if !opts.SkipLint {
+		rep.Before = lint.Gate(ctx, g, root, units, gateOpt)
 	}
 
 	var assist loop.Assist
-	if useLLM {
-		cfg, cerr := config.Load(o.Path)
+	if opts.UseLLM {
+		cfg, cerr := config.Load(opts.Path)
 		if cerr != nil {
-			return cerr
+			return nil, cerr
 		}
 		if p, perr := llm.NewProvider(cfg.LLM); perr != nil {
 			fmt.Fprintf(defaultApp.errOut, "note: --llm requested but disabled: %v\n", perr)
@@ -142,22 +193,20 @@ func runDrift(ctx context.Context, args []string) error {
 	}
 
 	var bk *backup.Set
-	if !preview {
+	if !opts.Preview {
 		if bk, err = backup.NewSet(root); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	var results []driftResult
-	hadError := false
 	fail := func(unit string, err error) {
-		hadError = true
+		rep.HadError = true
 		fmt.Fprintf(defaultApp.errOut, "unit %s: %v\n", unit, err)
-		results = append(results, driftResult{Outcome: loop.Outcome{Unit: unit, Escalated: true, Reason: err.Error()}})
+		rep.Results = append(rep.Results, driftResult{Outcome: loop.Outcome{Unit: unit, Escalated: true, Reason: err.Error()}})
 	}
 	for _, u := range units {
 		dir := filepath.Join(root, filepath.FromSlash(u.Dir))
-		r, err := newRunner(ctx, g.Tool, dir, rf.forUnit(invUnits[u.Dir]))
+		r, err := newRunner(ctx, g.Tool, dir, opts.RF.forUnit(invUnits[u.Dir]))
 		if err != nil {
 			fail(u.Dir, err)
 			continue
@@ -172,95 +221,96 @@ func runDrift(ctx context.Context, args []string) error {
 			continue
 		}
 		res := driftResult{}
-		if creates := withKind(det.Findings, drift.KindCreate); len(ids) > 0 && len(creates) > 0 {
-			if preview {
+		if creates := withKind(det.Findings, drift.KindCreate); len(opts.ImportIDs) > 0 && len(creates) > 0 {
+			if opts.Preview {
 				for _, f := range creates {
-					if id := ids[f.Address]; id != "" {
+					if id := opts.ImportIDs[f.Address]; id != "" {
 						res.Imports = append(res.Imports, resolve.Resolution{Finding: f, Action: resolve.ActionImportBlock, Reason: "would write import { to = " + f.Address + ", id = \"" + id + "\" } to dg-imports.tf"})
 					}
 				}
 			} else {
-				res.Imports = resolve.GenerateImportsWithIDs(dir, creates, ids, bk)
+				res.Imports = resolve.GenerateImportsWithIDs(dir, creates, opts.ImportIDs, bk)
 			}
 		}
 		unit := u.Dir
 		resolver := func(fs []drift.Finding) []resolve.Resolution {
-			return resolve.ResolveGraph(g, root, unit, fs, resolve.GraphOpts{Backup: bk, Preview: preview})
+			return resolve.ResolveGraph(g, root, unit, fs, resolve.GraphOpts{Backup: bk, Preview: opts.Preview})
 		}
-		if !det.HasDrift {
+		switch {
+		case !det.HasDrift:
 			res.Outcome = loop.Outcome{Unit: u.Dir, Converged: true}
-		} else if preview {
-			res.Outcome = loop.Outcome{Unit: u.Dir, Attempts: 0, Resolutions: resolver(det.Findings)}
-		} else {
+		case opts.Preview:
+			res.Outcome = loop.Outcome{Unit: u.Dir, Resolutions: resolver(det.Findings)}
+		default:
 			oc, err := loop.Run(ctx, r, g.Tool, dir, u.Dir, det.Findings,
-				loop.Options{MaxAttempts: maxAttempts, UseLLM: useLLM, Backup: bk, Resolve: resolver}, assist)
+				loop.Options{MaxAttempts: opts.MaxAttempts, UseLLM: opts.UseLLM, Backup: bk, Resolve: resolver}, assist)
 			if err != nil {
 				fail(u.Dir, err)
 				continue
 			}
 			res.Outcome = oc
 		}
-		results = append(results, res)
+		rep.Results = append(rep.Results, res)
 	}
 
 	// Lint gate, after: an edit that introduces a NEW error is rolled back.
-	gateFailed := false
-	if !skipLint && !preview && anyEdits(results) {
+	if !opts.SkipLint && !opts.Preview && rep.Edited() {
 		after := lint.Gate(ctx, g, root, units, gateOpt)
-		if introduced := newErrors(before, after); len(introduced) > 0 {
-			gateFailed = true
+		if rep.Introduced = newErrors(rep.Before, after); len(rep.Introduced) > 0 {
+			rep.GateFailed = true
 			restored, rerr := backup.Revert(root)
-			fmt.Fprintf(defaultApp.errOut, "lint gate FAILED: the edits introduced %d new error(s); rolled back %d file(s)\n", len(introduced), len(restored))
+			fmt.Fprintf(defaultApp.errOut, "lint gate FAILED: the edits introduced %d new error(s); rolled back %d file(s)\n", len(rep.Introduced), len(restored))
 			if rerr != nil {
 				fmt.Fprintf(defaultApp.errOut, "rollback error: %v\n", rerr)
 			}
-			_ = findings.Render(defaultApp.errOut, "table", findings.Report{Findings: introduced})
+			_ = findings.Render(defaultApp.errOut, "table", findings.Report{Findings: rep.Introduced})
 		}
 	}
 
 	// Keep the saved graph current after accepted edits (hashes changed).
-	if !preview && !gateFailed && anyEdits(results) {
+	if !opts.Preview && !rep.GateFailed && rep.Edited() {
 		if ng, gerr := repograph.Build(root, inv); gerr == nil {
-			if serr := repograph.Save(repograph.Path(o.Path), ng); serr != nil {
+			if serr := repograph.Save(repograph.Path(opts.Path), ng); serr != nil {
 				fmt.Fprintf(defaultApp.errOut, "warning: could not refresh graph: %v\n", serr)
 			}
+			rep.Graph = ng
 		}
 	}
+	return rep, nil
+}
 
-	var outcomes []loop.Outcome
-	for _, r := range results {
-		outcomes = append(outcomes, r.Outcome)
-	}
-	if preview && o.Output != "json" {
+// printDrift renders a drift report and maps it to the exit code.
+func printDrift(rep *driftReport, opts driftOpts, output string) error {
+	outcomes := rep.outcomes()
+	if opts.Preview && output != "json" {
 		printPreviewDiffs(defaultApp.out, outcomes)
 	}
-	unresolved, err := printResolveSummary(defaultApp.out, o.Output, outcomes)
+	unresolved, err := printResolveSummary(defaultApp.out, output, outcomes)
 	if err != nil {
 		return err
 	}
-	if o.Output != "json" {
-		for _, r := range results {
+	if output != "json" {
+		for _, r := range rep.Results {
 			for _, im := range r.Imports {
 				fmt.Fprintf(defaultApp.out, "import: %s — %s\n", im.Finding.Address, im.Reason)
 			}
 		}
-		if e, _, _ := before.Counts(); e > 0 {
+		if e, _, _ := rep.Before.Counts(); e > 0 {
 			fmt.Fprintf(defaultApp.out, "note: %d pre-existing lint error(s) in the selected units (run 'driftguard lint')\n", e)
 		}
-		if !preview && !gateFailed {
+		if !opts.Preview && !rep.GateFailed {
 			for _, oc := range outcomes {
 				if oc.Converged && len(oc.Resolutions) > 0 {
 					fmt.Fprintf(defaultApp.out, "%s: plan now shows 0 to add, 0 to change, 0 to destroy (code matches live infrastructure)\n", oc.Unit)
 				}
 			}
-			if anyEdits(results) {
+			if rep.Edited() {
 				fmt.Fprintln(defaultApp.out, "Review with 'git diff'; undo with 'driftguard revert'. Nothing was applied.")
 			}
 		}
 	}
-
 	switch {
-	case hadError || gateFailed:
+	case rep.HadError || rep.GateFailed:
 		return Exit(ExitError, nil)
 	case unresolved:
 		return Exit(ExitDrift, nil)

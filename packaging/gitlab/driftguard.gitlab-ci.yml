@@ -1,0 +1,48 @@
+# DriftGuard drift-fix job for GitLab CI.
+#
+# Include from your .gitlab-ci.yml and run it on a schedule, per component:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/packaging/gitlab/driftguard.gitlab-ci.yml
+#   driftguard:vpc:
+#     extends: .driftguard-fix
+#     variables: { DG_COMPONENT: "network/vpc", DG_ENV: "prod", DG_CLOUD: "aws" }
+#
+# Requirements:
+#   - READ-ONLY cloud identity via OIDC (DriftGuard refuses anything else):
+#       AWS: a role trusting GitLab's OIDC provider with ReadOnlyAccess only;
+#            set AWS_ROLE_ARN; the job writes the ID token to a file.
+#       GCP: workload identity federation for a roles/viewer service account;
+#            set GOOGLE_APPLICATION_CREDENTIALS to the generated WIF config.
+#   - GITLAB_TOKEN (masked, protected) with `api` scope to open the MR.
+#   - terraform/terragrunt available in the image (and tflint for the lint gate).
+
+.driftguard-fix:
+  image: alpine:3.20
+  id_tokens:
+    DG_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    DRIFTGUARD_VERSION: latest
+    DG_PATH: "."
+    DG_CLOUD: aws
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  before_script:
+    - apk add --no-cache bash curl git
+    - curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | DRIFTGUARD_INSTALL_DIR=/usr/local/bin bash
+  script:
+    - test -n "$DG_COMPONENT" || { echo "set DG_COMPONENT"; exit 1; }
+    - driftguard init --path "$DG_PATH"
+    - |
+      if [ "$DG_CLOUD" = "aws" ]; then
+        printf '%s' "$DG_OIDC_TOKEN" > "$CI_PROJECT_DIR/.oidc-token"
+        export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.oidc-token"
+        driftguard auth aws --name ci --web-identity ${DG_STATE_BUCKET:+--state-bucket "$DG_STATE_BUCKET"}
+      else
+        driftguard auth gcp --name ci --wif-config "$GOOGLE_APPLICATION_CREDENTIALS" --project "$DG_GCP_PROJECT" ${DG_STATE_BUCKET:+--state-bucket "$DG_STATE_BUCKET"}
+      fi
+    - git config user.name "DriftGuard"
+    - git config user.email "driftguard@users.noreply.gitlab.com"
+    - git remote set-url origin "https://oauth2:${GITLAB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+    - driftguard ci --path "$DG_PATH" --component "$DG_COMPONENT" ${DG_ENV:+--env "$DG_ENV"} --pr --forge gitlab --repo "$CI_PROJECT_PATH" --base "$CI_DEFAULT_BRANCH" || [ $? -eq 2 ]
