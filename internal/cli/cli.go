@@ -237,3 +237,22 @@ func bindSelector(fs *flag.FlagSet, s *inventory.Selector) {
 	fs.StringVar(&s.Env, "env", "", "limit to an environment (glob, e.g. prod or 'prod*')")
 	fs.StringVar(&s.Component, "component", "", "limit to a component (glob on component or unit dir, e.g. 'network/*')")
 }
+
+// parseInterleaved parses flags that may appear before, between, or after
+// positional arguments (stdlib flag stops at the first positional), returning
+// the positionals in order. `models add anthropic --name x` and
+// `models add --name x anthropic` are equivalent.
+func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := parseFlags(fs, args); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, rest[0])
+		args = rest[1:]
+	}
+}

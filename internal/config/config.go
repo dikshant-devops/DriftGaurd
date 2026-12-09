@@ -211,11 +211,13 @@ func (c *Config) Set(key, value string) error {
 	case "exclude_dirs":
 		c.ExcludeDirs = splitComma(value)
 	case "llm.provider":
+		// A provider kind. Stored key profiles are selected with
+		// 'driftguard models use NAME' (leave llm.provider empty to use it).
 		switch value {
-		case "anthropic", "openai", "ollama":
+		case "anthropic", "openai", "gemini", "openai-compatible", "ollama", "":
 			c.LLM.Provider = value
 		default:
-			return fmt.Errorf("invalid llm.provider %q (want anthropic|openai|ollama)", value)
+			return fmt.Errorf("invalid llm.provider %q (want anthropic|openai|gemini|openai-compatible|ollama; use 'driftguard models use NAME' for stored profiles)", value)
 		}
 	case "llm.model":
 		c.LLM.Model = value

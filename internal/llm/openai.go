@@ -8,38 +8,51 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
-// openaiProvider uses the official OpenAI Go SDK.
+// openaiProvider uses the official OpenAI Go SDK for OpenAI itself, Gemini's
+// OpenAI-compatible endpoint, and any OpenAI-compatible server (base URL).
 type openaiProvider struct {
+	name   string
 	client openai.Client
 	model  string
 }
 
-func newOpenAI(key, model, baseURL string) *openaiProvider {
+func newOpenAI(name, key, model, baseURL string) *openaiProvider {
 	if model == "" {
-		model = "gpt-4o"
+		model = defaultModel[KindOpenAI]
 	}
 	opts := []option.RequestOption{option.WithAPIKey(key)}
 	if baseURL != "" {
 		opts = append(opts, option.WithBaseURL(baseURL))
 	}
-	return &openaiProvider{client: openai.NewClient(opts...), model: model}
+	return &openaiProvider{name: name, client: openai.NewClient(opts...), model: model}
 }
 
-func (o *openaiProvider) Name() string { return "openai" }
+func (o *openaiProvider) Name() string { return o.name }
 
 func (o *openaiProvider) Suggest(ctx context.Context, req Request) (Suggestion, error) {
-	resp, err := o.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-		Model: openai.ChatModel(o.model),
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.DeveloperMessage(req.System),
-			openai.UserMessage(req.Prompt),
-		},
-	})
+	text, err := o.complete(ctx, req)
 	if err != nil {
 		return Suggestion{}, err
 	}
-	if len(resp.Choices) == 0 {
-		return Suggestion{}, fmt.Errorf("openai: empty response")
+	return parseSuggestion(text), nil
+}
+
+func (o *openaiProvider) complete(ctx context.Context, req Request) (string, error) {
+	resp, err := o.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+		Model: openai.ChatModel(o.model),
+		// The plain "system" role is understood by OpenAI and every
+		// OpenAI-compatible server (the newer "developer" role is not).
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage(req.System),
+			openai.UserMessage(req.Prompt),
+		},
+		MaxCompletionTokens: openai.Int(int64(req.maxTokens())),
+	})
+	if err != nil {
+		return "", err
 	}
-	return parseSuggestion(resp.Choices[0].Message.Content), nil
+	if len(resp.Choices) == 0 {
+		return "", fmt.Errorf("%s: empty response", o.name)
+	}
+	return resp.Choices[0].Message.Content, nil
 }
