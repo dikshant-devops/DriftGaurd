@@ -30,6 +30,8 @@ func runLint(ctx context.Context, args []string) error {
 	var sel inventory.Selector
 	bindSelector(fs, &sel)
 	var strict, validate, builtinOnly bool
+	var changedSince string
+	fs.StringVar(&changedSince, "changed-since", "", "only units affected by changes since this git ref (e.g. origin/main)")
 	fs.BoolVar(&strict, "strict", false, "fail when an external linter (terraform/tflint/terragrunt) is not installed")
 	fs.BoolVar(&validate, "validate", false, "also run 'init -backend=false' + 'validate' (downloads providers; needs network)")
 	fs.BoolVar(&builtinOnly, "builtin-only", false, "run only DriftGuard's built-in rules (no external tools)")
@@ -59,8 +61,15 @@ func runLint(ctx context.Context, args []string) error {
 	if stale := g.Stale(root); len(stale) > 0 {
 		fmt.Fprintf(defaultApp.errOut, "warning: graph is stale (%d file(s) changed since init); re-run 'driftguard init' for accurate results\n", len(stale))
 	}
-	units := g.Select(sel)
+	units, err := selectGraphUnits(ctx, g, root, sel, changedSince)
+	if err != nil {
+		return err
+	}
 	if len(units) == 0 {
+		if changedSince != "" {
+			fmt.Fprintln(defaultApp.out, "No units affected by the changes; nothing to lint.")
+			return nil
+		}
 		return fmt.Errorf("no units match the selection")
 	}
 

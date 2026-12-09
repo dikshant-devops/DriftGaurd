@@ -53,10 +53,33 @@ applies changes themselves.
    (`count`/`for_each`), and the observed value is a simple scalar. Everything
    else becomes a suggestion, never a silent rewrite. Implemented in
    `internal/hclsrc/Evaluate`.
-4. **LLM is advisory and opt-in.** Off by default; enabled with `resolve --llm`.
-   `llm.Advisory.Assist` ALWAYS returns `applied=false`. Drift context is
-   redacted (`internal/redact`) before anything is sent. API keys come from env
-   at call time and are never persisted.
+4. **The LLM is opt-in and gated.** It is off by default and enabled with
+   `--llm` on `drift`, `review` and `generate module`.
+   - **What it does:** it may only PROPOSE structured find/replace edits
+     (`internal/assist`). An edit is kept only if all of these hold:
+     - it targets `.tf`/`.tfvars`/`.hcl` files inside the repo, never
+       `.terraform`, `.driftguard`, state or lock files;
+     - each `find` matches exactly once;
+     - the lint gate shows no new errors;
+     - the configuration stays valid;
+     - the remaining drift strictly shrinks.
+
+     Otherwise the edit is rolled back byte-for-byte. It never touches cloud
+     infrastructure.
+   - **What it sees:** context is a compact pack, redacted via `internal/redact`.
+   - **Limits:** a worst-case token budget (`--token-budget`) is enforced
+     before sending, and answers are cached under `.driftguard/cache/llm`.
+   - **API keys:** they come from the environment or from
+     `~/.config/driftguard/credentials.json`. That file is written by
+     `models add`, mode 0600, and refused if it is readable by others. Keys
+     are never stored in project config.
+6. **Read-only identity is mandatory.** `drift`/`ci` refuse to plan unless
+   `internal/cloudauth` proves the active identity is read-only:
+   - AWS: IAM policy simulation; GCP: `testIamPermissions`. Both include writes
+     to the state bucket.
+   - The verified identity is then the only credential set visible to
+     terraform/terragrunt.
+   - Imports are written as `import {}` blocks into files, never into state.
 5. **Dependency governance.** Direct deps = Go stdlib + vendor-official SDKs only
    (`hashicorp/*`, `anthropics/*`, `openai/*`). New helper packages must stay
    stdlib-only. `scripts/deps-check.sh` enforces this in CI.

@@ -297,3 +297,91 @@ func ParseModule(root, dir string) (*Config, []string) {
 	cfg := b.config(filepath.Join(root, filepath.FromSlash(dir)))
 	return cfg, b.g.Notes
 }
+
+// Affected returns the units impacted by a set of changed repo-relative files:
+// a unit is affected when one of its own files changed, when a local module it
+// uses (transitively) changed, or — for Terragrunt — when a shared config
+// outside any unit changed (e.g. root.hcl, _envcommon). Units that depend on
+// an affected unit are included too. Order follows the graph (dependencies
+// first).
+func (g *Graph) Affected(changed []string) []Unit {
+	if len(changed) == 0 {
+		return nil
+	}
+	under := func(f, dir string) bool { return dir == "." || f == dir || strings.HasPrefix(f, dir+"/") }
+	modChanged := map[string]bool{}
+	sharedTG := false
+	for _, f := range changed {
+		owned := false
+		for d := range g.Modules {
+			if under(f, d) {
+				modChanged[d] = true
+				owned = true
+			}
+		}
+		for _, u := range g.Units {
+			if u.Dir != "." && under(f, u.Dir) {
+				owned = true
+			}
+		}
+		if !owned && strings.HasSuffix(f, ".hcl") {
+			sharedTG = true
+		}
+	}
+	// A module is changed if any module it calls changed (fixpoint).
+	for changedAny := true; changedAny; {
+		changedAny = false
+		for d, c := range g.Modules {
+			if modChanged[d] || c == nil {
+				continue
+			}
+			for _, m := range c.Modules {
+				if modChanged[m.LocalDir] {
+					modChanged[d], changedAny = true, true
+				}
+			}
+		}
+	}
+	hit := map[string]bool{}
+	for _, u := range g.Units {
+		for _, f := range changed {
+			if under(f, u.Dir) && !(u.Dir == "." && len(g.Units) > 1) {
+				hit[u.Dir] = true
+			}
+		}
+		if u.ModuleDir != "" && modChanged[u.ModuleDir] {
+			hit[u.Dir] = true
+		}
+		if u.Config != nil {
+			for _, m := range u.Config.Modules {
+				if modChanged[m.LocalDir] {
+					hit[u.Dir] = true
+				}
+			}
+		}
+		if sharedTG && u.TG != nil {
+			hit[u.Dir] = true
+		}
+	}
+	// Downstream dependents.
+	for grew := true; grew; {
+		grew = false
+		for _, u := range g.Units {
+			if hit[u.Dir] {
+				continue
+			}
+			for _, d := range u.DependsOn {
+				if hit[d] {
+					hit[u.Dir], grew = true, true
+				}
+			}
+		}
+	}
+	var out []Unit
+	for _, u := range g.Units {
+		if hit[u.Dir] {
+			out = append(out, u)
+		}
+	}
+	return out
+}

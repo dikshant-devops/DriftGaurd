@@ -18,6 +18,8 @@ import (
 	"text/tabwriter"
 
 	"driftguard/internal/inventory"
+	"driftguard/internal/repograph"
+	"driftguard/internal/vcs"
 )
 
 // Build information, injected via -ldflags at build time.
@@ -255,4 +257,30 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 		pos = append(pos, rest[0])
 		args = rest[1:]
 	}
+}
+
+// selectGraphUnits applies --env/--component/--unit and, when changedSince is
+// set, keeps only units affected by the git diff since that ref (own files,
+// local modules they use, shared Terragrunt config, and downstream
+// dependents).
+func selectGraphUnits(ctx context.Context, g *repograph.Graph, root string, sel inventory.Selector, changedSince string) ([]repograph.Unit, error) {
+	units := g.Select(sel)
+	if changedSince == "" {
+		return units, nil
+	}
+	files, err := (&vcs.Git{Dir: root}).ChangedSince(ctx, changedSince)
+	if err != nil {
+		return nil, fmt.Errorf("--changed-since %s: %w", changedSince, err)
+	}
+	hit := map[string]bool{}
+	for _, u := range g.Affected(files) {
+		hit[u.Dir] = true
+	}
+	var out []repograph.Unit
+	for _, u := range units {
+		if hit[u.Dir] {
+			out = append(out, u)
+		}
+	}
+	return out, nil
 }

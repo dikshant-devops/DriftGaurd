@@ -14,7 +14,7 @@ files, or when you pass `--tool opentofu` / set `tool: opentofu` in config.
 |------|:------:|:------:|-------|
 | Terraform | ✅ | ✅ | full |
 | OpenTofu | ✅ | ✅ | full; runs via `tofu` |
-| Terragrunt | ✅ | ⚠️ | suggestions only (remote modules) |
+| Terragrunt | ✅ | ✅ | codified into `inputs`/`locals` for local modules; remote modules get suggestions |
 | Pulumi | ✅ | ⚠️ | `pulumi preview --refresh --json` (read-only, never `up`); codify attempts a **conservative literal-scalar edit** of the program and otherwise suggests |
 | CloudFormation | ✅ | ➖ | drift via the AWS API (`aws cloudformation detect-stack-drift`, read-only); suggestions only. Stack name comes from a `driftguard:stack=NAME` template marker or the directory name |
 
@@ -33,10 +33,57 @@ You review the changes with `git diff` and apply them yourself. The engine
 exposes no apply/destroy operation at all — this is enforced by a test
 (`TestNotifyOnlyInvariant`).
 
+## Harness workflow (Terraform / OpenTofu / Terragrunt)
+
+    driftguard init                       # parse the repo once -> .driftguard/graph.json
+    driftguard context --env prod         # tree / json / mermaid view of the graph
+    driftguard lint                       # built-in rules + fmt/tflint/terragrunt/checkov|trivy
+    driftguard auth aws --role-arn arn:aws:iam::123:role/drift-ro --state-bucket tfstate
+    driftguard drift --env prod --component network/vpc --preview   # show the exact edits
+    driftguard drift --env prod --component network/vpc             # pull live values into code
+    driftguard ci --env prod --component network/vpc --pr           # same, then open a PR/MR
+    driftguard review                     # prioritized best-practice report (opt. --llm)
+    driftguard generate module network --from registry:terraform-aws-modules/vpc/aws@5.8.1
+    driftguard generate add network --env prod --component vpc
+    driftguard models add anthropic < key.txt   # optional model for --llm (key stored 0600)
+    driftguard doctor                     # what is installed / configured
+
+What each step does:
+- **`init`** parses every unit and local module with `hcl/v2`: envs, regions,
+  components, variables, tfvars load order, module calls, and Terragrunt
+  inputs/locals/dependencies. For every resource attribute it traces where the
+  value is really defined (`context --unit U --trace ADDR.ATTR`).
+- **`drift`** loops until the plan shows 0 changes:
+  1. It runs a normal `plan` (refresh on, `-lock=false`, read-only identity
+     only).
+  2. It writes each drifted attribute's **live** value where the graph says it
+     is defined: a resource literal, a local, a tfvars entry, a module call
+     argument, or a Terragrunt input/local. It does this only when nothing else
+     reads that value.
+  3. It runs fmt + validate + lint + plan again.
+
+  Resources that exist but aren't in state get `import {}` blocks
+  (`--import-id ADDR=ID`). The lint gate rolls back any edit that introduces an
+  error, and `driftguard revert` undoes a run.
+- **`auth`** refuses identities that can write. It checks with AWS IAM policy
+  simulation or GCP `testIamPermissions`, including writes to the state bucket.
+  Only references (profile, role ARN, key-file path) are stored.
+- **`ci --pr`** commits exactly the edited files to a new branch (never
+  force-pushed). It opens a GitHub PR or GitLab MR only when the plan reaches
+  0 changes, so merging it makes code match reality. See `packaging/action`
+  (`mode: fix`) and `packaging/gitlab`.
+- **`--changed-since REF`** on `lint`/`drift`/`ci`/`review` limits work to the
+  units a git diff affects: their own files, local modules they use, shared
+  Terragrunt config, and downstream dependents.
+- **`--llm`** is optional and gated. The model only proposes find/replace
+  edits, kept only if lint, validate and plan pass and drift shrinks. It sees a
+  compact, redacted context pack under a token budget, and answers are cached.
+
 ## Install
 
     # Download a static binary from GitHub Releases and put it on PATH
-    curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | sh
+    # (the installer refuses to install if the sha256 checksum cannot be verified)
+    curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | bash
 
     # Or build from source with the Homebrew formula in packaging/
 
@@ -131,8 +178,12 @@ vendor-official SDKs (`hashicorp/*`, `anthropics/*`, `openai/*`). A CI check
 
 ### Test/build safety
 
-Tests and builds never touch cloud credentials or a provider network. `make test`
-scrubs cloud/LLM credentials from the environment and sets `DRIFTGUARD_OFFLINE=1`,
-which makes `engine.NewRunner` and `llm.NewProvider` refuse to construct any real
-cloud runner or LLM client. All tests drive an in-memory fake runner / stub
-provider, so nothing dials out.
+Tests never touch cloud credentials or a network. They run only inside the
+hermetic sandbox `scripts/sandbox-test.sh` (which `make test` uses):
+- an empty environment, with a temporary HOME and gcloud config
+- AWS config files set to `/dev/null`
+- stub `aws`/`gcloud`/`terraform`/`terragrunt` binaries on PATH
+- a blackholed proxy and `GOPROXY=off`
+
+Every test package refuses to run outside it, so a plain `go test` fails on
+purpose. Tests use fake runners, stub models and an in-memory HTTP server.

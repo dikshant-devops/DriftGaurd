@@ -216,3 +216,30 @@ func TestRenderTreeAndMermaid(t *testing.T) {
 		t.Errorf("mermaid:\n%s", mm.String())
 	}
 }
+
+func TestAffectedUnits(t *testing.T) {
+	_, g := fixture(t, "tf-multienv")
+	dirs := func(us []Unit) string {
+		var s []string
+		for _, u := range us {
+			s = append(s, u.Dir)
+		}
+		return strings.Join(s, ",")
+	}
+	if got := dirs(g.Affected([]string{"environments/dev/terraform.tfvars"})); got != "environments/dev" {
+		t.Errorf("tfvars change: %s", got)
+	}
+	if got := dirs(g.Affected([]string{"modules/app/main.tf"})); got != "environments/dev,environments/prod" {
+		t.Errorf("module change must hit every caller: %s", got)
+	}
+	if got := dirs(g.Affected([]string{"README.md"})); got != "" {
+		t.Errorf("unrelated change: %s", got)
+	}
+	_, tg := fixture(t, "tg-live")
+	if got := dirs(tg.Affected([]string{"modules/vpc/main.tf"})); got != "live/prod/us-east-1/vpc,live/prod/us-east-1/app" {
+		t.Errorf("module change must include downstream dependents: %s", got)
+	}
+	if got := dirs(tg.Affected([]string{"root.hcl"})); got != "live/prod/us-east-1/vpc,live/prod/us-east-1/app" {
+		t.Errorf("shared terragrunt config change must hit all TG units: %s", got)
+	}
+}

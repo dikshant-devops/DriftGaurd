@@ -42,15 +42,16 @@ type driftResult struct {
 
 // driftOpts are the inputs to one drift run (shared by `drift` and `ci`).
 type driftOpts struct {
-	Path        string
-	Sel         inventory.Selector
-	RF          runnerFlags
-	MaxAttempts int
-	Preview     bool
-	UseLLM      bool
-	SkipLint    bool
-	ImportIDs   map[string]string
-	TokenBudget int
+	Path         string
+	Sel          inventory.Selector
+	RF           runnerFlags
+	MaxAttempts  int
+	Preview      bool
+	UseLLM       bool
+	SkipLint     bool
+	ImportIDs    map[string]string
+	TokenBudget  int
+	ChangedSince string
 }
 
 // driftReport is the structured outcome of a drift run.
@@ -126,6 +127,7 @@ func bindDriftFlags(fs *flag.FlagSet, opts *driftOpts, importIDs *stringSliceFla
 	fs.IntVar(&opts.MaxAttempts, "max-attempts", 3, "max codify -> fmt/validate/plan iterations per unit")
 	fs.BoolVar(&opts.Preview, "preview", false, "show the exact edits as a unified diff; write nothing")
 	fs.BoolVar(&opts.UseLLM, "llm", false, "let the configured model PROPOSE edits for drift the deterministic codifier cannot place; kept only if lint+validate+plan pass and drift shrinks (redacted context)")
+	fs.StringVar(&opts.ChangedSince, "changed-since", "", "only units affected by changes since this git ref (plus their dependents)")
 	fs.IntVar(&opts.TokenBudget, "token-budget", 40000, "max estimated model tokens per run (input+output); cached answers cost 0")
 	fs.BoolVar(&opts.SkipLint, "skip-lint", false, "skip the lint gate (NOT recommended; the gate blocks edits that introduce errors)")
 	fs.Var(importIDs, "import-id", "ADDRESS=ID: write an import{} block for a resource the plan would create but that already exists (repeatable)")
@@ -158,7 +160,10 @@ func executeDrift(ctx context.Context, opts driftOpts) (*driftReport, error) {
 	for _, u := range inv.Units {
 		invUnits[u.Dir] = u
 	}
-	units := g.Select(opts.Sel)
+	units, err := selectGraphUnits(ctx, g, root, opts.Sel, opts.ChangedSince)
+	if err != nil {
+		return nil, err
+	}
 	if len(units) == 0 {
 		return nil, fmt.Errorf("no units match the selection")
 	}

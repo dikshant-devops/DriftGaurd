@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -177,4 +178,51 @@ func SanitizeRef(s string) string {
 // ConfigGet reads a git config value ("" if unset).
 func (g *Git) ConfigGet(ctx context.Context, key string) (string, error) {
 	return g.run(ctx, "config", "--get", key)
+}
+
+// ChangedSince lists files (repo-relative to dir) changed between ref and the
+// working tree: committed changes in ref...HEAD plus uncommitted ones.
+func (g *Git) ChangedSince(ctx context.Context, ref string) ([]string, error) {
+	if strings.HasPrefix(ref, "-") {
+		return nil, fmt.Errorf("invalid ref %q", ref)
+	}
+	top, err := g.Root(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := g.run(ctx, "diff", "--name-only", ref+"...HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			set[l] = true
+		}
+	}
+	work, err := g.Changed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Changed() is relative to the git top level too (porcelain paths).
+	for _, f := range work {
+		set[f] = true
+	}
+	// Re-base from the git top level onto g.Dir.
+	prefix, err := filepath.Rel(top, g.Dir)
+	if err != nil {
+		return nil, err
+	}
+	prefix = filepath.ToSlash(prefix)
+	var files []string
+	for f := range set {
+		switch {
+		case prefix == ".":
+			files = append(files, f)
+		case strings.HasPrefix(f, prefix+"/"):
+			files = append(files, strings.TrimPrefix(f, prefix+"/"))
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }

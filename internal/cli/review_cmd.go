@@ -30,6 +30,8 @@ func runReview(ctx context.Context, args []string) error {
 	var format string
 	var useLLM bool
 	var budget int
+	var changedSince string
+	fs.StringVar(&changedSince, "changed-since", "", "only units affected by changes since this git ref")
 	fs.StringVar(&format, "output", "text", "text|markdown|json")
 	fs.BoolVar(&useLLM, "llm", false, "add up to 6 model suggestions based on a compact summary (no source files are sent)")
 	fs.IntVar(&budget, "token-budget", 8000, "max estimated model tokens for --llm")
@@ -55,7 +57,10 @@ func runReview(ctx context.Context, args []string) error {
 	if stale := g.Stale(root); len(stale) > 0 {
 		fmt.Fprintf(defaultApp.errOut, "warning: graph is stale (%d file(s) changed since init); re-run 'driftguard init'\n", len(stale))
 	}
-	units := g.Select(sel)
+	units, err := selectGraphUnits(ctx, g, root, sel, changedSince)
+	if err != nil {
+		return err
+	}
 	opt := review.Options{}
 	if useLLM {
 		cfg, cerr := config.Load(o.Path)
