@@ -107,6 +107,17 @@ func runDrift(ctx context.Context, args []string) error {
 		return fmt.Errorf("no units match the selection")
 	}
 
+	// Mandatory: prove the cloud identity is read-only and make it the only
+	// credentials terraform/terragrunt can see. No verified identity, no plan.
+	idRes, err := requireReadOnly(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(defaultApp.errOut, "using verified read-only %s identity %s\n", idRes.Cloud, idRes.Principal)
+	for _, w := range idRes.Warnings {
+		fmt.Fprintf(defaultApp.errOut, "warning: %s\n", w)
+	}
+
 	// Lint gate, before: pre-existing problems are reported but do not block.
 	gateOpt := lint.GateOptions{Tool: g.Tool}
 	if x, xerr := newToolExec(); xerr == nil {

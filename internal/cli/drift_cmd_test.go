@@ -10,6 +10,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"driftguard/internal/cloudauth"
 	"driftguard/internal/engine"
 )
 
@@ -40,6 +41,11 @@ func fakeDriftRunner(t *testing.T) *engine.FakeRunner {
 
 func useFakeRunner(t *testing.T, fr *engine.FakeRunner) {
 	t.Helper()
+	prevAuth := requireReadOnly
+	requireReadOnly = func(context.Context) (cloudauth.Result, error) {
+		return cloudauth.Result{Cloud: "aws", Principal: "arn:aws:iam::1:role/drift-ro", ReadOnly: true}, nil
+	}
+	t.Cleanup(func() { requireReadOnly = prevAuth })
 	prev := newRunner
 	newRunner = func(_ context.Context, _, dir string, _ engine.RunnerOpts) (engine.Runner, error) {
 		fr.Dir = dir
@@ -130,5 +136,26 @@ func TestParseImportIDs(t *testing.T) {
 	}
 	if _, err := parseImportIDs([]string{"novalue"}); err == nil {
 		t.Error("malformed --import-id must error")
+	}
+}
+
+// TestDriftRequiresReadOnlyIdentity: with no verified identity (the sandbox
+// makes the real verifier refuse), drift must not plan at all.
+func TestDriftRequiresReadOnlyIdentity(t *testing.T) {
+	root := copyFixture(t, "tf-multienv")
+	captureOutput(t)
+	if err := runInit(context.Background(), []string{"--path", root}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	prev := newRunner
+	newRunner = func(context.Context, string, string, engine.RunnerOpts) (engine.Runner, error) {
+		called = true
+		return &engine.FakeRunner{}, nil
+	}
+	t.Cleanup(func() { newRunner = prev })
+	err := runDrift(context.Background(), []string{"--path", root})
+	if err == nil || called {
+		t.Fatalf("drift must refuse before planning without a verified identity (err=%v, planned=%v)", err, called)
 	}
 }
