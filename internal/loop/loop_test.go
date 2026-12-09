@@ -23,10 +23,11 @@ func tempUnit(t *testing.T, body string) string {
 	return dir
 }
 
+// updateFinding is out-of-band drift from the refresh-only plan (After = live).
 func updateFinding() drift.Finding {
 	return drift.Finding{
 		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
-		Kind:   drift.KindUpdate,
+		Kind: drift.KindUpdate, IsDrift: true,
 		Before: map[string]any{"instance_type": "t3.micro"},
 		After:  map[string]any{"instance_type": "t3.large"},
 	}
@@ -132,3 +133,39 @@ func TestLoopNonRetryableEscalates(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// TestLoopNormalPlanPullsLiveIntoCode drives the harness loop end to end on a
+// normal plan: plan shows code != live -> codify the live value -> re-plan is a
+// no-op (0 changes). Nothing is ever applied.
+func TestLoopNormalPlanPullsLiveIntoCode(t *testing.T) {
+	dir := tempUnit(t, "resource \"aws_instance\" \"web\" {\n  instance_type = \"t3.micro\"\n}\n")
+	initial := drift.Classify(".", []*tfjson.ResourceChange{{
+		Address: "aws_instance.web", Mode: "managed", Type: "aws_instance", Name: "web",
+		Change: &tfjson.Change{
+			Actions: tfjson.Actions{tfjson.ActionUpdate},
+			Before:  map[string]interface{}{"instance_type": "t3.large"}, // live
+			After:   map[string]interface{}{"instance_type": "t3.micro"}, // code
+		},
+	}}, false)
+	fr := &engine.FakeRunner{
+		Dir:         dir,
+		ValidateOut: &tfjson.ValidateOutput{Valid: true},
+		PlanQueue:   []engine.PlanResult{{HasChanges: false, PlanPath: "dg-verify.tfplan"}},
+	}
+	out, err := Run(context.Background(), fr, "terraform", dir, ".", initial, Options{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Converged {
+		t.Fatalf("expected convergence (plan shows 0 changes), got %+v", out)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "main.tf"))
+	if !strings.Contains(string(data), `instance_type = "t3.large"`) {
+		t.Errorf("live value not pulled into code:\n%s", data)
+	}
+	for _, c := range fr.Calls {
+		if strings.Contains(strings.ToLower(c), "apply") {
+			t.Fatalf("loop invoked a mutating call: %s", c)
+		}
+	}
+}

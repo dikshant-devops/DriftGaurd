@@ -140,6 +140,14 @@ func codifyUpdate(unitDir string, f drift.Finding, opts codifyOpts) Resolution {
 	if len(attrs) == 0 {
 		return Resolution{Finding: f, Action: ActionSkipped, Reason: "no attribute-level diff"}
 	}
+	if f.Module != "" {
+		// The block lives inside a module, not in this unit's own files. Matching
+		// by type+name here could edit an unrelated same-named root resource, and
+		// editing the module body would change every caller. Fix it at the module
+		// call site instead.
+		return suggest(f, "resource is inside "+f.Module+"; codify at the module call site (the module body is shared), not in this unit's root files")
+	}
+	live := f.Live()
 	file, found := locateBlockFile(unitDir, f.Type, f.Name)
 	if !found {
 		return suggest(f, "could not locate resource block "+f.Type+"."+f.Name+" in source")
@@ -153,7 +161,7 @@ func codifyUpdate(unitDir string, f drift.Finding, opts codifyOpts) Resolution {
 	cur := src
 	var applied, pending []string
 	for _, a := range attrs {
-		dec, err := hclsrc.Evaluate(cur, base, f.Type, f.Name, a, f.Sensitive[a], f.Unknown[a], f.After[a])
+		dec, err := hclsrc.Evaluate(cur, base, f.Type, f.Name, a, f.SensitiveKey(a), f.Unknown[a], live[a])
 		if err != nil {
 			pending = append(pending, a+" ("+err.Error()+")")
 			continue
@@ -162,7 +170,7 @@ func codifyUpdate(unitDir string, f drift.Finding, opts codifyOpts) Resolution {
 			pending = append(pending, a+" ("+dec.Reason+")")
 			continue
 		}
-		next, changed, err := hclsrc.SetResourceAttr(cur, base, f.Type, f.Name, a, f.After[a])
+		next, changed, err := hclsrc.SetResourceAttr(cur, base, f.Type, f.Name, a, live[a])
 		if err != nil || !changed {
 			pending = append(pending, a)
 			continue
@@ -271,6 +279,15 @@ func needsHuman(f drift.Finding, reason string) Resolution {
 // single import block cannot address them safely. Existing dg-imports.tf content
 // is preserved (blocks are appended). bk, when non-nil, snapshots the file first.
 func GenerateImports(unitDir string, findings []drift.Finding, bk *backup.Set) []Resolution {
+	return GenerateImportsWithIDs(unitDir, findings, nil, bk)
+}
+
+// GenerateImportsWithIDs is GenerateImports with known cloud IDs
+// (address -> id, e.g. from --import-id). Addresses without an ID get a
+// REPLACE_WITH_ID placeholder. Addresses that already have an import block in
+// dg-imports.tf are skipped, so re-runs are idempotent. The import is written
+// into the file for the user to plan/apply — never pushed into remote state.
+func GenerateImportsWithIDs(unitDir string, findings []drift.Finding, ids map[string]string, bk *backup.Set) []Resolution {
 	var out []Resolution
 	var toWrite []drift.Finding
 	for _, f := range findings {
@@ -294,11 +311,33 @@ func GenerateImports(unitDir string, findings []drift.Finding, bk *backup.Set) [
 		file = hclwrite.NewEmptyFile() // corrupt/absent: start fresh
 	}
 	body := file.Body()
+	have := map[string]bool{}
+	for _, blk := range body.Blocks() {
+		if blk.Type() == "import" {
+			if a := blk.Body().GetAttribute("to"); a != nil {
+				have[strings.TrimSpace(string(a.Expr().BuildTokens(nil).Bytes()))] = true
+			}
+		}
+	}
+	var written []drift.Finding
 	for _, f := range toWrite {
+		if have[f.Address] {
+			out = append(out, Resolution{Finding: f, Action: ActionSkipped, Reason: "import block already present in dg-imports.tf"})
+			continue
+		}
+		id := ids[f.Address]
+		if id == "" {
+			id = "REPLACE_WITH_ID"
+		}
 		blk := body.AppendNewBlock("import", nil)
 		blk.Body().SetAttributeTraversal("to", addrTraversal(f.Address))
-		blk.Body().SetAttributeRaw("id", quotedTokens("REPLACE_WITH_ID"))
+		blk.Body().SetAttributeRaw("id", quotedTokens(id))
 		body.AppendNewline()
+		written = append(written, f)
+	}
+	toWrite = written
+	if len(toWrite) == 0 {
+		return out
 	}
 
 	if bk != nil && len(existing) > 0 {
@@ -316,9 +355,12 @@ func GenerateImports(unitDir string, findings []drift.Finding, bk *backup.Set) [
 		return out
 	}
 	for _, f := range toWrite {
+		reason := "generated import block — set id and apply to adopt the existing resource"
+		if ids[f.Address] != "" {
+			reason = "generated import block with id " + ids[f.Address] + " — plan/apply adopts the existing resource"
+		}
 		out = append(out, Resolution{
-			Finding: f, Action: ActionImportBlock, Files: []string{"dg-imports.tf"},
-			Reason: "generated import block — set id and apply to adopt the existing resource",
+			Finding: f, Action: ActionImportBlock, Files: []string{"dg-imports.tf"}, Reason: reason,
 		})
 	}
 	return out

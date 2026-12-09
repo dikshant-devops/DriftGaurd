@@ -30,4 +30,4 @@ jobs:
       - name: Static build
         run: make build
       - name: Shellcheck installer
-        run: shellcheck scripts/install.sh scripts/deps-check.sh
+        run: shellcheck scripts/install.sh scripts/deps-check.sh scripts/sandbox-test.sh

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"driftguard/internal/inventory"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -25,8 +26,8 @@ func runGuard(ctx context.Context, args []string) error {
 	bindPath(fs, &o)
 	var rf runnerFlags
 	bindRunnerFlags(fs, &rf)
-	var unitFilter string
-	fs.StringVar(&unitFilter, "unit", "", "limit to a single unit dir")
+	var unitFilter inventory.Selector
+	bindSelector(fs, &unitFilter)
 	var interval time.Duration
 	fs.DurationVar(&interval, "interval", 0, "repeat every duration (e.g. 15m); 0 = one-shot")
 	fs.Usage = func() {

@@ -73,8 +73,11 @@ func (o *ollama) Suggest(ctx context.Context, req Request) (Suggestion, error) {
 }
 
 // newHTTPClient returns an HTTP client with a TLS floor and sane timeout,
-// shared by the net/http-based providers.
-func newHTTPClient() *http.Client {
+// shared by the net/http-based providers. It is a variable so tests can
+// substitute an in-memory transport (internal/sandbox/memhttp).
+var newHTTPClient = defaultHTTPClient
+
+func defaultHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 120 * time.Second,
 		Transport: &http.Transport{

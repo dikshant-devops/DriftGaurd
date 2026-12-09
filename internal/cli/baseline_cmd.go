@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"driftguard/internal/inventory"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -43,8 +44,8 @@ func runBaseline(ctx context.Context, args []string) error {
 	bindPath(fs, &o)
 	var rf runnerFlags
 	bindRunnerFlags(fs, &rf)
-	var unitFilter string
-	fs.StringVar(&unitFilter, "unit", "", "limit to a single unit dir")
+	var unitFilter inventory.Selector
+	bindSelector(fs, &unitFilter)
 	fs.Usage = func() {
 		fmt.Fprint(defaultApp.errOut, "Usage: driftguard baseline [--path DIR] [--unit DIR] [--var-file F] [--backend-config C]\n\n"+
 			"Runs read-only detection and records the current findings as the accepted\n"+

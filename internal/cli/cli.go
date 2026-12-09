@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+
+	"driftguard/internal/inventory"
 )
 
 // Build information, injected via -ldflags at build time.
@@ -225,4 +227,13 @@ func (a *App) printVersion() {
 	fmt.Fprintf(a.out, "  built:   %s\n", Date)
 	fmt.Fprintf(a.out, "  go:      %s\n", runtime.Version())
 	fmt.Fprintf(a.out, "  os/arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+}
+
+// bindSelector registers the unit-selection flags shared by every command that
+// runs per unit: --unit (exact dir), --env and --component (globs resolved
+// against the inventory's env/component placement).
+func bindSelector(fs *flag.FlagSet, s *inventory.Selector) {
+	fs.StringVar(&s.Unit, "unit", "", "limit to a single unit dir (relative to --path)")
+	fs.StringVar(&s.Env, "env", "", "limit to an environment (glob, e.g. prod or 'prod*')")
+	fs.StringVar(&s.Component, "component", "", "limit to a component (glob on component or unit dir, e.g. 'network/*')")
 }

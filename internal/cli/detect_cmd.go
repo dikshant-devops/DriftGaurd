@@ -32,8 +32,8 @@ func runDetect(ctx context.Context, args []string) error {
 	bindCommon(fs, &o)
 	var rf runnerFlags
 	bindRunnerFlags(fs, &rf)
-	var unitFilter string
-	fs.StringVar(&unitFilter, "unit", "", "limit to a single unit dir (relative to --path)")
+	var unitFilter inventory.Selector
+	bindSelector(fs, &unitFilter)
 	var newOnly bool
 	fs.BoolVar(&newOnly, "new-only", false, "exit non-zero only for NEW drift (not already in the baseline)")
 	var notifyFlag bool
@@ -116,9 +116,9 @@ func runDetect(ctx context.Context, args []string) error {
 // detectAllUnits runs read-only detection across every unit (honoring a
 // --unit filter), recording per-unit failures without aborting the run. Shared
 // by `detect` and `baseline`.
-func detectAllUnits(ctx context.Context, inv inventory.Inventory, root, unitFilter string, rf runnerFlags) (results []drift.Result, hadError bool) {
+func detectAllUnits(ctx context.Context, inv inventory.Inventory, root string, unitFilter inventory.Selector, rf runnerFlags) (results []drift.Result, hadError bool) {
 	for _, u := range inv.OrderedUnits() {
-		if unitFilter != "" && u.Dir != unitFilter {
+		if !unitFilter.Match(u) {
 			continue
 		}
 		// Remote-execution backends (Terraform Cloud/HCP `cloud {}`, `backend

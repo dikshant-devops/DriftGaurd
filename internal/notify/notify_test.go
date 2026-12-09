@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -27,7 +26,7 @@ func TestSlackSendPostsText(t *testing.T) {
 	var got struct {
 		Text string `json:"text"`
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := memServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &got)
 		w.WriteHeader(http.StatusOK)
@@ -43,7 +42,7 @@ func TestSlackSendPostsText(t *testing.T) {
 }
 
 func TestSlackNon2xxIsError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := memServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -56,7 +55,7 @@ func TestWebhookSignsBody(t *testing.T) {
 	const secret = "s3cr3t"
 	var rawBody []byte
 	var sig string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := memServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawBody, _ = io.ReadAll(r.Body)
 		sig = r.Header.Get(SignatureHeader)
 		w.WriteHeader(http.StatusAccepted)

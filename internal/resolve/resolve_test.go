@@ -26,7 +26,7 @@ func TestCodifyLiteralUpdate(t *testing.T) {
 `)
 	f := drift.Finding{
 		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
-		Kind:   drift.KindUpdate,
+		Kind: drift.KindUpdate, IsDrift: true,
 		Before: map[string]any{"instance_type": "t3.micro"},
 		After:  map[string]any{"instance_type": "t3.large"},
 	}
@@ -48,7 +48,7 @@ func TestPreviewProducesDiffWithoutWriting(t *testing.T) {
 	dir := tempUnit(t, original)
 	f := drift.Finding{
 		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
-		Kind:   drift.KindUpdate,
+		Kind: drift.KindUpdate, IsDrift: true,
 		Before: map[string]any{"instance_type": "t3.micro"},
 		After:  map[string]any{"instance_type": "t3.large"},
 	}
@@ -119,8 +119,8 @@ func TestPulumiCodifyBacksUpAndReverts(t *testing.T) {
 	f := drift.Finding{
 		Unit: ".", Address: "web", Type: "aws:ec2/instance:Instance", Name: "web",
 		Kind:   drift.KindUpdate,
-		Before: map[string]any{"instanceType": "t3.micro"},
-		After:  map[string]any{"instanceType": "t3.large"},
+		Before: map[string]any{"instanceType": "t3.large"}, // live (refreshed)
+		After:  map[string]any{"instanceType": "t3.micro"}, // program
 	}
 	rs := ResolveUnitOpts("pulumi", dir, []drift.Finding{f}, bk)
 	if len(rs) != 1 || rs[0].Action != ActionCodified {
@@ -148,7 +148,7 @@ func TestCodifyWithBackupIsRevertible(t *testing.T) {
 	}
 	f := drift.Finding{
 		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
-		Kind:   drift.KindUpdate,
+		Kind: drift.KindUpdate, IsDrift: true,
 		Before: map[string]any{"instance_type": "t3.micro"},
 		After:  map[string]any{"instance_type": "t3.large"},
 	}
@@ -181,7 +181,7 @@ func TestReferenceBecomesSuggestion(t *testing.T) {
 `)
 	f := drift.Finding{
 		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
-		Kind:   drift.KindUpdate,
+		Kind: drift.KindUpdate, IsDrift: true,
 		Before: map[string]any{"instance_type": "t3.micro"},
 		After:  map[string]any{"instance_type": "t3.large"},
 	}
@@ -215,5 +215,86 @@ func TestTerragruntConservative(t *testing.T) {
 	}
 	if AnyCodified(rs) {
 		t.Error("terragrunt path must not auto-codify in v1")
+	}
+}
+
+// TestNormalPlanCodifiesLiveValue is the core harness contract: a NORMAL plan
+// (refresh on) reports Before = live infrastructure and After = what the code
+// says. Codify must write the live value into code so the next plan is a no-op.
+func TestNormalPlanCodifiesLiveValue(t *testing.T) {
+	dir := tempUnit(t, "resource \"aws_instance\" \"web\" {\n  instance_type = \"t3.micro\"\n}\n")
+	f := drift.Finding{
+		Unit: ".", Address: "aws_instance.web", Type: "aws_instance", Name: "web",
+		Kind: drift.KindUpdate, IsDrift: false,
+		Before: map[string]any{"instance_type": "t3.large"}, // live
+		After:  map[string]any{"instance_type": "t3.micro"}, // code
+	}
+	rs := ResolveUnit("terraform", dir, []drift.Finding{f})
+	if len(rs) != 1 || rs[0].Action != ActionCodified {
+		t.Fatalf("got %+v, want one codified", rs)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "main.tf"))
+	if !strings.Contains(string(data), `instance_type = "t3.large"`) {
+		t.Errorf("normal-plan drift must codify the LIVE value (Before):\n%s", data)
+	}
+}
+
+// TestModuleFindingNeverEditsRootBlock guards against address confusion: drift
+// on module.app.aws_s3_bucket.this must not rewrite a same-named root resource.
+func TestModuleFindingNeverEditsRootBlock(t *testing.T) {
+	original := "resource \"aws_s3_bucket\" \"this\" {\n  bucket = \"root-bucket\"\n}\n"
+	dir := tempUnit(t, original)
+	f := drift.Finding{
+		Unit: ".", Address: "module.app.aws_s3_bucket.this", Module: "module.app",
+		Type: "aws_s3_bucket", Name: "this", Kind: drift.KindUpdate,
+		Before: map[string]any{"bucket": "app-bucket-live"},
+		After:  map[string]any{"bucket": "app-bucket"},
+	}
+	rs := ResolveUnit("terraform", dir, []drift.Finding{f})
+	if rs[0].Action != ActionSuggestedPatch {
+		t.Fatalf("module-scoped finding should be a suggestion, got %s (%s)", rs[0].Action, rs[0].Reason)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "main.tf")); string(data) != original {
+		t.Errorf("root block was edited for a module finding:\n%s", data)
+	}
+}
+
+// TestSuggestionStatesDirectionAndMasksNestedSecrets: patches say "code -> live"
+// and never print a value Terraform marked sensitive, even nested/before-only.
+func TestSuggestionStatesDirectionAndMasksNestedSecrets(t *testing.T) {
+	f := drift.Finding{
+		Address: "aws_db_instance.db", Kind: drift.KindUpdate,
+		Before:          map[string]any{"engine_version": "15.4", "master": map[string]any{"password": "hunter2"}},
+		After:           map[string]any{"engine_version": "15.2", "master": map[string]any{"password": "old"}},
+		SensitiveBefore: map[string]any{"master": map[string]any{"password": true}},
+	}
+	p := buildPatch(f)
+	if !strings.Contains(p, "engine_version: code 15.2 -> live 15.4") {
+		t.Errorf("patch should state code -> live direction:\n%s", p)
+	}
+	if strings.Contains(p, "hunter2") || strings.Contains(p, "old") {
+		t.Errorf("patch leaked a nested sensitive value:\n%s", p)
+	}
+}
+
+func TestImportBlocksUseKnownIDsAndAreIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	create := drift.Finding{Unit: ".", Address: "aws_s3_bucket.logs", Type: "aws_s3_bucket", Name: "logs", Kind: drift.KindCreate}
+	ids := map[string]string{"aws_s3_bucket.logs": "acme-logs"}
+	rs := GenerateImportsWithIDs(dir, []drift.Finding{create}, ids, nil)
+	if len(rs) != 1 || rs[0].Action != ActionImportBlock {
+		t.Fatalf("got %+v", rs)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "dg-imports.tf"))
+	if !strings.Contains(string(data), `id = "acme-logs"`) {
+		t.Fatalf("known id not written:\n%s", data)
+	}
+	rs = GenerateImportsWithIDs(dir, []drift.Finding{create}, ids, nil)
+	if rs[0].Action != ActionSkipped {
+		t.Fatalf("second run must skip the existing import block: %+v", rs)
+	}
+	data2, _ := os.ReadFile(filepath.Join(dir, "dg-imports.tf"))
+	if strings.Count(string(data2), "import {") != 1 {
+		t.Errorf("duplicate import block written:\n%s", data2)
 	}
 }

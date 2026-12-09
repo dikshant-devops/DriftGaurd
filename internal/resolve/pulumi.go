@@ -52,20 +52,21 @@ func codifyPulumiUpdate(unitDir string, f drift.Finding, bk *backup.Set) Resolut
 	var applied, pending []string
 	for _, a := range attrs {
 		switch {
-		case f.Sensitive[a]:
+		case f.SensitiveKey(a):
 			pending = append(pending, a+" (sensitive)")
 			continue
 		case f.Unknown[a]:
 			pending = append(pending, a+" (computed/unknown)")
 			continue
 		}
-		before, okB := scalarLiteral(f.Before[a])
-		after, okA := scalarLiteral(f.After[a])
-		if !okB || !okA {
+		// The program literal holds the desired value; replace it with the live one.
+		desired, okD := scalarLiteral(f.Desired()[a])
+		live, okL := scalarLiteral(f.Live()[a])
+		if !okD || !okL {
 			pending = append(pending, a+" (not a simple scalar)")
 			continue
 		}
-		file, err := replaceSingleLiteral(files, a, before, after, bk)
+		file, err := replaceSingleLiteral(files, a, desired, live, bk)
 		if err != nil {
 			pending = append(pending, a+" ("+err.Error()+")")
 			continue

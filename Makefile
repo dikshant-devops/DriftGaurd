@@ -28,21 +28,14 @@ build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/driftguard
 	$(GO) build $(PKGS)
 
-# Tests run hermetically: cloud/LLM credentials are scrubbed from the environment
-# and DRIFTGUARD_OFFLINE=1 makes the real cloud runners and LLM providers refuse
-# to construct. Combined with tests using FakeRunner/stub providers, this makes
-# it impossible for a build/test run to read local credentials or reach any
-# provider network.
+# Tests run ONLY inside the hermetic sandbox (scripts/sandbox-test.sh): an empty
+# environment, a throwaway HOME/XDG/CLOUDSDK_CONFIG, AWS config files pointed at
+# /dev/null, stubbed aws/gcloud/terraform/terragrunt binaries, a blackholed HTTP
+# proxy and GOPROXY=off. Every test package's TestMain (internal/sandbox) refuses
+# to run outside it, so tests can never read local AWS/GCP credentials or reach
+# any provider network.
 test:
-	env -u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
-	    -u AWS_REGION -u AWS_DEFAULT_REGION \
-	    -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_CREDENTIALS -u CLOUDSDK_CORE_PROJECT \
-	    -u ARM_CLIENT_ID -u ARM_CLIENT_SECRET -u ARM_SUBSCRIPTION_ID -u ARM_TENANT_ID \
-	    -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
-	    -u DRIFTGUARD_SLACK_WEBHOOK_URL -u DRIFTGUARD_WEBHOOK_URL -u DRIFTGUARD_WEBHOOK_SECRET \
-	    -u DRIFTGUARD_GITHUB_TOKEN -u DRIFTGUARD_GITHUB_REPO -u DRIFTGUARD_GITHUB_ISSUE -u DRIFTGUARD_GITHUB_API_URL \
-	    -u DRIFTGUARD_SMTP_ADDR -u DRIFTGUARD_SMTP_FROM -u DRIFTGUARD_SMTP_TO -u DRIFTGUARD_SMTP_USERNAME -u DRIFTGUARD_SMTP_PASSWORD \
-	    DRIFTGUARD_OFFLINE=1 $(GO) test $(PKGS)
+	GO='$(GO)' ./scripts/sandbox-test.sh $(PKGS)
 
 vet:
 	$(GO) vet $(PKGS)

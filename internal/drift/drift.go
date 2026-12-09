@@ -58,6 +58,32 @@ type Finding struct {
 	Replace         []string        `json:"replace_paths,omitempty"`
 }
 
+// Live returns the attribute values as they exist in real infrastructure, which
+// is what codify must write into code so a later plan shows no changes.
+//
+//   - Out-of-band drift (IsDrift: resource_drift / refresh-only): Before is the
+//     last recorded state and After is the freshly read live value -> After.
+//   - A normal plan (refresh on): Before is the prior state refreshed from the
+//     provider (live) and After is what the configuration wants -> Before.
+//
+// Writing After for a normal-plan finding would just rewrite the code to the
+// value it already has.
+func (f Finding) Live() map[string]any {
+	if f.IsDrift {
+		return f.After
+	}
+	return f.Before
+}
+
+// Desired returns the values the code currently expresses — the counterpart of
+// Live. For out-of-band drift the code still matches the recorded state.
+func (f Finding) Desired() map[string]any {
+	if f.IsDrift {
+		return f.Before
+	}
+	return f.After
+}
+
 // SensitiveKey reports whether attribute k carries any Terraform-flagged
 // sensitive data — top-level OR nested, in either the before or after state.
 // Reporting and redaction consult it so a nested/before-only secret is never

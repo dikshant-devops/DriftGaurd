@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.aws/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.azure/**)",
+      "Read(~/.config/driftguard/credentials.json)",
+      "Bash(aws *)",
+      "Bash(gcloud *)",
+      "Bash(gsutil *)",
+      "Bash(bq *)",
+      "Bash(az *)",
+      "Bash(terraform apply*)",
+      "Bash(terraform destroy*)",
+      "Bash(terraform import*)",
+      "Bash(terraform state*)",
+      "Bash(terraform refresh*)",
+      "Bash(terragrunt apply*)",
+      "Bash(terragrunt destroy*)",
+      "Bash(terragrunt import*)",
+      "Bash(terragrunt state*)",
+      "Bash(terragrunt run-all apply*)",
+      "Bash(terragrunt run --all apply*)",
+      "Bash(terragrunt run --all destroy*)",
+      "Bash(tofu apply*)",
+      "Bash(tofu destroy*)",
+      "Bash(tofu import*)",
+      "Bash(tofu state*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "denyRead": [
+        "~/.aws",
+        "~/.config/gcloud",
+        "~/.azure",
+        "~/.config/driftguard/credentials.json"
+      ]
+    }
+  }
+}

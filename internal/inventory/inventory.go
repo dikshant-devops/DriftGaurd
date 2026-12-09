@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -30,6 +31,9 @@ const SchemaVersion = 1
 // Unit is a deployable Terraform root or Terragrunt unit.
 type Unit struct {
 	Dir           string   `json:"dir"`                      // relative to Root
+	Env           string   `json:"env,omitempty"`            // environment (path layout or env.hcl), "" if none
+	Region        string   `json:"region,omitempty"`         // cloud region segment, if the layout has one
+	Component     string   `json:"component,omitempty"`      // unit path below env/region (e.g. network/vpc)
 	Backend       string   `json:"backend,omitempty"`        // s3|gcs|azurerm|local|remote|cloud|""
 	Source        string   `json:"source,omitempty"`         // terragrunt terraform.source, if any
 	DependsOn     []string `json:"depends_on,omitempty"`     // relative unit dirs (terragrunt)
@@ -69,6 +73,8 @@ func Build(root string, res detect.Result) Inventory {
 	for _, rel := range res.Units {
 		u := Unit{Dir: rel}
 		dir := filepath.Join(root, filepath.FromSlash(rel))
+		pl := detect.ClassifyUnitPath(rel, detect.EnvOverride(root, dir))
+		u.Env, u.Region, u.Component = pl.Env, pl.Region, pl.Component
 		scanUnit(root, dir, &u, res.Tool)
 		inv.Units = append(inv.Units, u)
 	}
@@ -262,3 +268,62 @@ func Load(path string) (Inventory, error) {
 
 // Path returns the on-disk inventory location for a project dir.
 func Path(dir string) string { return filepath.Join(dir, ".driftguard", "inventory.json") }
+
+// Selector picks units by exact dir and/or env and component globs
+// (path.Match syntax, e.g. --env prod --component 'network/*'). Empty fields
+// match everything.
+type Selector struct {
+	Unit      string
+	Env       string
+	Component string
+}
+
+// Empty reports whether the selector matches every unit.
+func (s Selector) Empty() bool { return s.Unit == "" && s.Env == "" && s.Component == "" }
+
+// Match reports whether u is selected.
+func (s Selector) Match(u Unit) bool {
+	if s.Unit != "" && u.Dir != s.Unit {
+		return false
+	}
+	if s.Env != "" && !globMatch(s.Env, u.Env) {
+		return false
+	}
+	if s.Component != "" && !globMatch(s.Component, u.Component) && !globMatch(s.Component, u.Dir) {
+		return false
+	}
+	return true
+}
+
+func globMatch(pattern, v string) bool {
+	if pattern == v {
+		return true
+	}
+	ok, err := path.Match(pattern, v)
+	return err == nil && ok
+}
+
+// Select returns the selected units in dependency order.
+func (inv Inventory) Select(s Selector) []Unit {
+	var out []Unit
+	for _, u := range inv.OrderedUnits() {
+		if s.Match(u) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// Envs returns the distinct environments, sorted.
+func (inv Inventory) Envs() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, u := range inv.Units {
+		if u.Env != "" && !seen[u.Env] {
+			seen[u.Env] = true
+			out = append(out, u.Env)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

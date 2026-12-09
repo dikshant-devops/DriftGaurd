@@ -27,6 +27,9 @@ type Options struct {
 	MaxAttempts int         // default 3
 	UseLLM      bool        // whether to consult the Assist on non-convergence
 	Backup      *backup.Set // when non-nil, snapshot files before editing (for revert)
+	// Resolve, when set, replaces the default per-unit codifier (e.g. the
+	// graph-aware resolver that edits tfvars / module args / Terragrunt inputs).
+	Resolve func(findings []drift.Finding) []resolve.Resolution
 }
 
 // Assist is the optional LLM escalation hook (Phase 4). It attempts to repair
@@ -73,7 +76,12 @@ func Run(ctx context.Context, r engine.Runner, tool, unitDir, unit string, initi
 		}
 		lastSig = sig
 
-		res := resolve.ResolveUnitOpts(tool, unitDir, findings, opts.Backup)
+		var res []resolve.Resolution
+		if opts.Resolve != nil {
+			res = opts.Resolve(findings)
+		} else {
+			res = resolve.ResolveUnitOpts(tool, unitDir, findings, opts.Backup)
+		}
 		out.Resolutions = append(out.Resolutions, res...)
 
 		if !resolve.AnyCodified(res) {

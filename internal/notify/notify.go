@@ -43,8 +43,11 @@ type Sink interface {
 }
 
 // httpClient returns a hardened HTTP client (TLS >= 1.2, bounded timeout) shared
-// by the HTTP-based sinks.
-func httpClient() *http.Client {
+// by the HTTP-based sinks. It is a variable so tests can substitute an
+// in-memory transport (internal/sandbox/memhttp) and never open a socket.
+var httpClient = defaultHTTPClient
+
+func defaultHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &http.Transport{

@@ -225,3 +225,27 @@ func TestOrderedUnitsIgnoresExternalDeps(t *testing.T) {
 		t.Fatalf("unknown dep should not block: %v", order)
 	}
 }
+
+func TestSelectorByEnvAndComponent(t *testing.T) {
+	inv := Inventory{Units: []Unit{
+		{Dir: "live/dev/app", Env: "dev", Component: "app"},
+		{Dir: "live/prod/app", Env: "prod", Component: "app", DependsOn: []string{"live/prod/network/vpc"}},
+		{Dir: "live/prod/network/vpc", Env: "prod", Component: "network/vpc"},
+	}}
+	got := inv.Select(Selector{Env: "prod"})
+	if len(got) != 2 || got[0].Dir != "live/prod/network/vpc" {
+		t.Fatalf("env=prod (dependency first) = %+v", got)
+	}
+	if got := inv.Select(Selector{Component: "network/*"}); len(got) != 1 || got[0].Env != "prod" {
+		t.Fatalf("component glob = %+v", got)
+	}
+	if got := inv.Select(Selector{Env: "dev", Component: "app"}); len(got) != 1 || got[0].Dir != "live/dev/app" {
+		t.Fatalf("env+component = %+v", got)
+	}
+	if got := inv.Select(Selector{}); len(got) != 3 {
+		t.Fatalf("empty selector should match all, got %d", len(got))
+	}
+	if envs := inv.Envs(); len(envs) != 2 || envs[0] != "dev" || envs[1] != "prod" {
+		t.Fatalf("Envs = %v", envs)
+	}
+}

@@ -34,14 +34,14 @@ func runResolve(ctx context.Context, args []string) error {
 	var rf runnerFlags
 	bindRunnerFlags(fs, &rf)
 	var (
-		unitFilter  string
+		unitFilter  inventory.Selector
 		maxAttempts int
 		dryRun      bool
 		preview     bool
 		importMode  bool
 		useLLM      bool
 	)
-	fs.StringVar(&unitFilter, "unit", "", "limit to a single unit dir")
+	bindSelector(fs, &unitFilter)
 	fs.IntVar(&maxAttempts, "max-attempts", 3, "max codify/verify iterations per unit")
 	fs.BoolVar(&dryRun, "dry-run", false, "detect and report only; do not edit files")
 	fs.BoolVar(&preview, "preview", false, "show the exact codify edits as a unified diff without writing (HCL tools)")
@@ -100,7 +100,7 @@ func runResolve(ctx context.Context, args []string) error {
 		var results []drift.Result
 		hadError := false
 		for _, u := range inv.OrderedUnits() {
-			if unitFilter != "" && u.Dir != unitFilter {
+			if !unitFilter.Match(u) {
 				continue
 			}
 			res, err := detectUnit(ctx, inv.Tool, root, u.Dir, rf.forUnit(u))
@@ -147,7 +147,7 @@ func runResolve(ctx context.Context, args []string) error {
 		outcomes = append(outcomes, loop.Outcome{Unit: unit, Escalated: true, Reason: err.Error()})
 	}
 	for _, u := range inv.OrderedUnits() {
-		if unitFilter != "" && u.Dir != unitFilter {
+		if !unitFilter.Match(u) {
 			continue
 		}
 		dir := filepath.Join(root, filepath.FromSlash(u.Dir))
@@ -221,7 +221,7 @@ func anyCodified(outcomes []loop.Outcome) bool {
 // loop (Pulumi, CloudFormation). It detects, attempts codify-or-suggest, and —
 // when something was codified — re-detects to confirm convergence. It never
 // applies to the cloud; resolution only edits local source (or suggests).
-func runResolveNoLoop(ctx context.Context, inv inventory.Inventory, root, unitFilter, output string, rf runnerFlags) error {
+func runResolveNoLoop(ctx context.Context, inv inventory.Inventory, root string, unitFilter inventory.Selector, output string, rf runnerFlags) error {
 	bk, err := backup.NewSet(root)
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func runResolveNoLoop(ctx context.Context, inv inventory.Inventory, root, unitFi
 	var outcomes []loop.Outcome
 	hadError := false
 	for _, u := range inv.OrderedUnits() {
-		if unitFilter != "" && u.Dir != unitFilter {
+		if !unitFilter.Match(u) {
 			continue
 		}
 		det, err := detectUnit(ctx, inv.Tool, root, u.Dir, rf.forUnit(u))
@@ -361,12 +361,12 @@ func resolveStatus(oc loop.Outcome) string {
 // runResolvePreview detects drift and shows the EXACT codify edits as unified
 // diffs, writing nothing. It is the safe way to see what resolve would change
 // before letting it edit source.
-func runResolvePreview(ctx context.Context, inv inventory.Inventory, root, unitFilter, output string, rf runnerFlags) error {
+func runResolvePreview(ctx context.Context, inv inventory.Inventory, root string, unitFilter inventory.Selector, output string, rf runnerFlags) error {
 	var outcomes []loop.Outcome
 	hadError := false
 	anyDrift := false
 	for _, u := range inv.OrderedUnits() {
-		if unitFilter != "" && u.Dir != unitFilter {
+		if !unitFilter.Match(u) {
 			continue
 		}
 		res, err := detectUnit(ctx, inv.Tool, root, u.Dir, rf.forUnit(u))
@@ -407,7 +407,7 @@ func runResolvePreview(ctx context.Context, inv inventory.Inventory, root, unitF
 // config would create that may already exist in the cloud. Notify-only: it
 // writes reviewable blocks with a placeholder id; the user sets the id and
 // applies. Backed up so `revert` can undo it.
-func runResolveImports(ctx context.Context, inv inventory.Inventory, root, unitFilter, output string, rf runnerFlags) error {
+func runResolveImports(ctx context.Context, inv inventory.Inventory, root string, unitFilter inventory.Selector, output string, rf runnerFlags) error {
 	bk, err := backup.NewSet(root)
 	if err != nil {
 		return err
@@ -416,7 +416,7 @@ func runResolveImports(ctx context.Context, inv inventory.Inventory, root, unitF
 	hadError := false
 	anyImport := false
 	for _, u := range inv.OrderedUnits() {
-		if unitFilter != "" && u.Dir != unitFilter {
+		if !unitFilter.Match(u) {
 			continue
 		}
 		res, err := detectUnit(ctx, inv.Tool, root, u.Dir, rf.forUnit(u))

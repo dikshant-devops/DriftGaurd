@@ -8,22 +8,32 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-Run all build/test work through a sub-agent with a clear goal. Tell the sub-agent explicitly: **offline, no cloud, no `terraform`/`terragrunt`/`tofu`/`pulumi`/`aws` invocation, no credentials, no LLM/network calls.**
+Run all build/test work through a sub-agent with a clear goal. Tell the sub-agent explicitly:
+- **run inside the Claude Code sandbox; never set `dangerouslyDisableSandbox`. If the sandbox blocks something, report it.**
+- offline: no cloud, no `terraform`/`terragrunt`/`tofu`/`pulumi`/`aws`/`gcloud` invocation, no credentials, no LLM/network calls
 
 ```sh
 source .toolchain/env        # isolated Go under ./.toolchain (sets GOROOT/GOCACHE, GOFLAGS=-mod=mod, CGO_ENABLED=0)
 make check                   # CI gate: vet + fmt-check + deps-check + test
-make test                    # hermetic: scrubs cloud/LLM/notify env vars, sets DRIFTGUARD_OFFLINE=1
+make test                    # = scripts/sandbox-test.sh: the ONLY way tests run (see below)
 make build                   # static ./driftguard binary + compiles every package
 make dist                    # 4-platform cross-build into dist/ + checksums.txt
 ```
 
-Run a single package or test. Always keep the offline gate on. For full parity with `make test`, also unset the credential vars it lists:
+Run a single package or test with the sandbox script. Plain `go test` is refused by design:
 
 ```sh
-DRIFTGUARD_OFFLINE=1 go test ./internal/engine -run TestNotifyOnlyInvariant -v
-DRIFTGUARD_OFFLINE=1 go test ./internal/cli -run 'TestDetect' -v
+scripts/sandbox-test.sh ./internal/engine -run TestNotifyOnlyInvariant -v
+scripts/sandbox-test.sh ./internal/cli -run 'TestDetect' -v
 ```
+
+How the test sandbox works:
+- **Script:** `scripts/sandbox-test.sh` runs `go test` in an empty environment:
+  - temp HOME/XDG/CLOUDSDK_CONFIG; AWS config/credentials files set to `/dev/null`
+  - stub `aws`/`gcloud`/`terraform`/`terragrunt`/... binaries, and no `/opt/homebrew` on PATH
+  - a blackholed proxy, `GOPROXY=off`, and `-count=1`
+- **Guard:** every test package has `func TestMain(m *testing.M) { sandbox.Main(m) }`, which refuses to run otherwise. New test packages must add it; `TestEveryTestPackageIsSandboxed` enforces this.
+- **No sockets:** tests must not open sockets (no `httptest.NewServer`). Use `internal/sandbox/memhttp` plus the package's swappable HTTP client constructor (`notify.httpClient`, `llm.newHTTPClient`).
 
 Environment quirks:
 - **Never use `./...`.** The repo lives under `~/Documents`, where macOS TCC blocks listing the module root. Use explicit paths (`./cmd/... ./internal/...`, which is the Makefile's `$(PKGS)`). `go mod tidy` can fail for the same reason.

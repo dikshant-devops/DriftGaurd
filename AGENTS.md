@@ -26,12 +26,27 @@ applies changes themselves.
      `terraform`/`terragrunt`/HTTP calls.
    - `DRIFTGUARD_OFFLINE=1` makes `engine.NewRunner` and `llm.NewProvider` refuse
      to construct any real cloud runner or LLM client (fail fast, no dial-out).
-   - `make test` scrubs cloud/LLM credentials from the environment and sets
-     `DRIFTGUARD_OFFLINE=1`. Always test via `make test` (or `go test` with those
-     vars cleared). Never export real AWS_*/GOOGLE_*/ARM_*/ANTHROPIC_API_KEY/
-     OPENAI_API_KEY when working on this repo.
-   - When delegating build/test to a sub-agent, instruct it explicitly: offline,
-     no cloud, no `terraform`/`terragrunt` invocation, no credentials.
+   - **Tests run only inside the hermetic sandbox** (`scripts/sandbox-test.sh`,
+     which `make test` calls). The sandbox:
+     - starts from an empty environment (`env -i`)
+     - uses a temp HOME/XDG_CONFIG_HOME/CLOUDSDK_CONFIG, so `~/.aws` and
+       `~/.config/gcloud` are never read
+     - sets `AWS_CONFIG_FILE`/`AWS_SHARED_CREDENTIALS_FILE=/dev/null` and
+       disables instance metadata
+     - puts stub `aws`/`gcloud`/`terraform`/`terragrunt`/`tofu`/... on PATH,
+       with no Homebrew dirs on PATH
+     - blackholes the HTTP proxy, sets `GOPROXY=off`, and runs git without
+       global config
+   - Every test package's `TestMain` calls `sandbox.Main` (`internal/sandbox`).
+     It refuses to run when started any other way, or when any credential-like
+     variable or real cloud binary is visible. `TestEveryTestPackageIsSandboxed`
+     fails if a new test package skips it. Plain `go test` is therefore
+     expected to fail.
+   - When delegating build/test to a sub-agent, instruct it explicitly: run
+     inside the Claude Code sandbox (never `dangerouslyDisableSandbox`), and use
+     no cloud, no `terraform`/`terragrunt` invocation, and no credentials.
+     `.claude/settings.json` denies reading cloud credential dirs and running
+     cloud CLIs or mutating IaC commands.
 3. **Codify de-risk gate.** Auto-editing an attribute is allowed IFF it is: a
    literal in source (not `var/local/module/each/count/data`/expression), not
    Terraform-sensitive, not unknown/computed, in a non-indexed resource
@@ -93,6 +108,41 @@ applies changes themselves.
 - `internal/backup` — snapshots source before `resolve` edits it (0600, per-run,
   first-write-wins); `driftguard revert` restores. Threaded via `loop.Options`.
 - `internal/diffutil` — compact stdlib unified diff, used by `resolve --preview`.
+- `internal/repograph`: the repository context graph that `init` saves to
+  `.driftguard/graph.json`.
+  - **Contents:** an hcl/v2 parse of every unit and local module: env/region/
+    component, variables, outputs, locals, resources, module calls, tfvars
+    (with load order), and Terragrunt includes/inputs/locals/dependencies/
+    mock_outputs.
+  - **Trace:** `Graph.Trace(unit, address, attr)` follows a value through
+    locals, variables, module args, tfvars and TG inputs to its defining
+    literal. It returns a `Target` only when nothing else reads that value.
+    Fan-out counts uses within one instance; module instantiation counts only
+    until the chain crosses a module argument.
+  - **Staleness:** `Stale()` compares content hashes.
+  - **Context:** the `context` command renders the graph (tree/json/mermaid)
+    and `--trace`.
+- `internal/lint`: the validation gate.
+  - **Built-in rules:** offline DG001–DG012 checks over the graph.
+  - **External tools:** `Gate()` also runs installed tools through
+    `engine.ToolExec`: fmt -check, opt-in validate, tflint, terragrunt hcl
+    format/validate, and checkov or trivy.
+  - Used by the `lint` command, and later by drift/ci/generate/LLM edits.
+- `internal/findings`: the generic rule-at-location result type with table/json/
+  markdown/sarif/junit renderers. Kept separate from `drift.Finding`, which is a
+  resource differing from reality.
+- `internal/engine/tools.go` (`ToolExec`): the allowlisted, read-only runner for
+  lint tools.
+  - **Allowed:** `init` only with `-backend=false -lockfile=readonly`, `fmt`
+    only with `-check`, no apply/state/import.
+  - **Isolation:** each dir gets a scratch `TF_DATA_DIR`, and cloud env vars
+    are stripped.
+  - **Tests:** refused offline; tests use `FakeToolExec`.
+- `internal/sandbox` (+ `memhttp`): the test-only sandbox guard and the
+  socket-free in-memory HTTP server.
+- **Codify direction:** `drift.Finding.Live()`/`Desired()`. For a normal plan,
+  Before is the live (refreshed) value and After is the code's value. For
+  refresh-only drift, After is live. Codify always writes `Live()`.
 - `internal/scaffold` — `build` command templates: cloud-aware (`--cloud`)
   providers/backends + a generate-only `bootstrap/` state-backend module. `build`
   emits an authoritative `.driftguard/{config,inventory}.json`.
@@ -101,15 +151,14 @@ applies changes themselves.
 
 - Toolchain: `source .toolchain/env` (isolated Go under `./.toolchain`) or use
   system Go ≥ 1.25.
-- `make test` — hermetic tests with credentials scrubbed + `DRIFTGUARD_OFFLINE=1`.
+- `make test`: hermetic tests in the sandbox (`scripts/sandbox-test.sh`).
+  For a single test, run `scripts/sandbox-test.sh ./internal/engine -run TestX -v`.
 - `make check` — vet + fmt-check + deps-check + test (the CI gate).
 - `make build` — static binary. `go build ./cmd/... ./internal/...` to compile all.
 - Per project convention, run build/test through a sub-agent with a clear goal.
 - macOS TCC quirk: GNU Make 3.81 may fail at startup with `make: getcwd:
-  Operation not permitted`. If so, run the `test` recipe verbatim instead — the
-  full `env -u AWS_* ... -u ANTHROPIC_API_KEY -u OPENAI_API_KEY DRIFTGUARD_OFFLINE=1
-  go test ./cmd/... ./internal/...` command — which preserves the same
-  credential-scrub + offline guarantees.
+  Operation not permitted`. If so, run `./scripts/sandbox-test.sh` directly,
+  which gives the same sandbox guarantees.
 
 ## Error-handling conventions
 

@@ -76,6 +76,50 @@ func Inspect(src []byte, filename, rType, rName, attr string) (Provenance, Resou
 	return ProvAbsent, ResourceInfo{Found: false}, nil
 }
 
+// ClassifyExpr reports how an expression is written in source and, for a
+// simple reference, the referenced name: `var.size` -> (reference, "var.size"),
+// `local.tags.env` -> (reference, "local.tags"), `module.vpc.id` ->
+// (reference, "module.vpc"). The repo graph uses this to trace where a value
+// is really defined (a literal in a resource, a tfvars entry, a module call
+// argument, a Terragrunt input).
+func ClassifyExpr(e hclsyntax.Expression) (Provenance, string) {
+	p := classifyExpr(e)
+	if p != ProvReference {
+		return p, ""
+	}
+	st, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(st.Traversal) == 0 {
+		return p, ""
+	}
+	root := st.Traversal.RootName()
+	switch root {
+	case "var", "local", "module", "each", "count", "path", "terraform", "dependency", "include":
+		if len(st.Traversal) >= 2 {
+			if a, ok := st.Traversal[1].(hcl.TraverseAttr); ok {
+				return p, root + "." + a.Name
+			}
+		}
+		return p, root
+	case "data":
+		if len(st.Traversal) >= 3 {
+			t, ok1 := st.Traversal[1].(hcl.TraverseAttr)
+			n, ok2 := st.Traversal[2].(hcl.TraverseAttr)
+			if ok1 && ok2 {
+				return p, "data." + t.Name + "." + n.Name
+			}
+		}
+		return p, "data"
+	default:
+		// A resource reference: aws_vpc.main.id -> aws_vpc.main
+		if len(st.Traversal) >= 2 {
+			if a, ok := st.Traversal[1].(hcl.TraverseAttr); ok {
+				return p, root + "." + a.Name
+			}
+		}
+		return p, root
+	}
+}
+
 func classifyExpr(e hclsyntax.Expression) Provenance {
 	switch ex := e.(type) {
 	case *hclsyntax.LiteralValueExpr:

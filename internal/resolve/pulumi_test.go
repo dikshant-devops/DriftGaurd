@@ -28,8 +28,8 @@ func pulumiUpdate() drift.Finding {
 	return drift.Finding{
 		Unit: ".", Address: "urn:...::web", Type: "aws:ec2/instance:Instance", Name: "web",
 		Kind:   drift.KindUpdate,
-		Before: map[string]any{"instanceType": "t3.micro"},
-		After:  map[string]any{"instanceType": "t3.large"},
+		Before: map[string]any{"instanceType": "t3.large"}, // live (preview --refresh OldState)
+		After:  map[string]any{"instanceType": "t3.micro"}, // program (NewState)
 	}
 }
 
@@ -79,8 +79,8 @@ func TestPulumiNonScalarBecomesSuggestion(t *testing.T) {
 	f := drift.Finding{
 		Unit: ".", Address: "urn:...::web", Type: "aws:ec2/instance:Instance", Name: "web",
 		Kind:   drift.KindUpdate,
-		Before: map[string]any{"tags": map[string]any{}},
-		After:  map[string]any{"tags": map[string]any{"env": "prod"}},
+		Before: map[string]any{"tags": map[string]any{"env": "prod"}},
+		After:  map[string]any{"tags": map[string]any{}},
 	}
 	rs := ResolveUnit("pulumi", dir, []drift.Finding{f})
 	if rs[0].Action != ActionSuggestedPatch {
