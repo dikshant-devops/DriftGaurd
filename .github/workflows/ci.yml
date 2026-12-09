@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Dependency governance allow-list
+        run: make deps-check
+      - name: Vet
+        run: make vet
+      - name: Format check
+        run: make fmt-check
+      - name: Test
+        run: make test
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Static build
+        run: make build
+      - name: Shellcheck installer
+        run: shellcheck scripts/install.sh scripts/deps-check.sh

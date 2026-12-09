@@ -1,0 +1,17 @@
+# Local, isolated Go toolchain (removable: rm -rf .toolchain)
+/.toolchain/
+# DriftGuard local state
+/.driftguard/
+# Build output
+/dist/
+# Terraform/Terragrunt artifacts (never committed)
+*.tfplan
+*.tfstate
+*.tfstate.*
+.terraform/
+.terragrunt-cache/
+# Built binary (make build)
+/driftguard
+# Claude Code machine-local settings
+/.claude/settings.local.json
+/.claude/scheduled_tasks.lock

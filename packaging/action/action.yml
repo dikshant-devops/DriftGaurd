@@ -1,0 +1,58 @@
+name: "DriftGuard"
+description: "Detect IaC drift (Terraform/OpenTofu/Terragrunt/Pulumi/CloudFormation) — notify-only, never applies."
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  path:
+    description: "Path to the IaC folder."
+    default: "."
+  output:
+    description: "Report format: table | json | markdown | sarif | junit."
+    default: "sarif"
+  report-file:
+    description: "File to write the report to."
+    default: "driftguard.sarif"
+  version:
+    description: "DriftGuard version to install (tag or 'latest')."
+    default: "latest"
+  new-only:
+    description: "Only fail on drift that is new relative to the baseline."
+    default: "false"
+  fail-on-drift:
+    description: "Fail the step when drift is detected (exit 2)."
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "DriftGuard's exit code (0 clean, 2 drift, 1 error)."
+    value: ${{ steps.detect.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install DriftGuard
+      shell: bash
+      env:
+        DRIFTGUARD_VERSION: ${{ inputs.version }}
+        DRIFTGUARD_INSTALL_DIR: ${{ runner.temp }}/driftguard-bin
+      run: |
+        mkdir -p "$DRIFTGUARD_INSTALL_DIR"
+        curl -fsSL https://raw.githubusercontent.com/dikshant-devops/DriftGaurd/master/scripts/install.sh | sh
+    - name: Detect drift
+      id: detect
+      shell: bash
+      run: |
+        export PATH="${{ runner.temp }}/driftguard-bin:$PATH"
+        args=(detect --path "${{ inputs.path }}" --output "${{ inputs.output }}")
+        [ "${{ inputs.new-only }}" = "true" ] && args+=(--new-only)
+        set +e
+        driftguard "${args[@]}" > "${{ inputs.report-file }}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "DriftGuard exited $code (0 clean, 2 drift, 1 error). Report: ${{ inputs.report-file }}"
+        if [ "$code" = "1" ]; then exit 1; fi
+        if [ "$code" = "2" ] && [ "${{ inputs.fail-on-drift }}" = "true" ]; then exit 2; fi
+        exit 0

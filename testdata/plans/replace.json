@@ -1,0 +1,21 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "resource_changes": [
+    {
+      "address": "aws_db_instance.main",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": { "engine_version": "13.4" },
+        "after": { "engine_version": "15.2" },
+        "after_unknown": { "id": true },
+        "after_sensitive": {},
+        "replace_paths": [["engine_version"]]
+      }
+    }
+  ]
+}
