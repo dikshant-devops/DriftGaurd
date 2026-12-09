@@ -29,7 +29,7 @@ func newAnthropic(key, model, baseURL string) *anthropicProvider {
 func (a *anthropicProvider) Name() string { return "anthropic" }
 
 func (a *anthropicProvider) Suggest(ctx context.Context, req Request) (Suggestion, error) {
-	text, err := a.complete(ctx, req)
+	text, err := a.Complete(ctx, req)
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -39,7 +39,7 @@ func (a *anthropicProvider) Suggest(ctx context.Context, req Request) (Suggestio
 // complete sends one request. The system prompt carries a cache breakpoint:
 // DriftGuard's system prompts are fixed per task, so repeated calls in a run
 // (one per finding/unit) reuse the cached prefix instead of paying for it again.
-func (a *anthropicProvider) complete(ctx context.Context, req Request) (string, error) {
+func (a *anthropicProvider) Complete(ctx context.Context, req Request) (string, error) {
 	msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
 		MaxTokens: int64(req.maxTokens()),
 		Model:     anthropic.Model(a.model),

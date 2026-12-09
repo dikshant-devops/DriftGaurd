@@ -16,8 +16,15 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),                       // AWS access key id
 	regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----`), // PEM private keys
 	regexp.MustCompile(`(?i)\b(secret|password|passwd|token|api[_-]?key|access[_-]?key)\b\s*[:=]\s*\S+`),
-	regexp.MustCompile(`\b[A-Za-z0-9+/]{40,}={0,2}\b`), // long base64-ish blobs
-	regexp.MustCompile(`\bghp_[A-Za-z0-9]{20,}\b`),     // GitHub tokens
+	regexp.MustCompile(`\b[A-Za-z0-9+/]{40,}={0,2}\b`),             // long base64-ish blobs
+	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),           // GitHub tokens (classic, OAuth, user, server, refresh)
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),         // GitHub fine-grained tokens
+	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{16,}\b`),             // GitLab personal access tokens
+	regexp.MustCompile(`\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b`), // Anthropic / OpenAI API keys
+	regexp.MustCompile(`\bASIA[0-9A-Z]{16}\b`),                     // AWS temporary access key id
+	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}\b`),         // Slack tokens
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),                // Google API keys
+	regexp.MustCompile(`https://hooks\.slack\.com/services/\S+`),   // Slack webhook URLs
 }
 
 // String masks anything in s that looks like a secret.

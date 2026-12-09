@@ -30,14 +30,14 @@ func newOpenAI(name, key, model, baseURL string) *openaiProvider {
 func (o *openaiProvider) Name() string { return o.name }
 
 func (o *openaiProvider) Suggest(ctx context.Context, req Request) (Suggestion, error) {
-	text, err := o.complete(ctx, req)
+	text, err := o.Complete(ctx, req)
 	if err != nil {
 		return Suggestion{}, err
 	}
 	return parseSuggestion(text), nil
 }
 
-func (o *openaiProvider) complete(ctx context.Context, req Request) (string, error) {
+func (o *openaiProvider) Complete(ctx context.Context, req Request) (string, error) {
 	resp, err := o.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model: openai.ChatModel(o.model),
 		// The plain "system" role is understood by OpenAI and every

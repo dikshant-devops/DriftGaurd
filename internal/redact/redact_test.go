@@ -102,3 +102,15 @@ func TestValueRecursive(t *testing.T) {
 		t.Error("list secret not masked")
 	}
 }
+
+func TestStringMasksProviderKeys(t *testing.T) {
+	for _, secret := range []string{
+		"sk-ant-api03-abcdefghijklmnopqrstuv", "sk-proj-abcdefghijklmnopqrstuv", "ASIAABCDEFGHIJKLMNOP",
+		"xoxb-123456789012-abcdefghij", "glpat-abcdefghijklmnop1234", "github_pat_11ABCDEFG0123456789abcdef",
+		"AIzaSyA1234567890abcdefghijklmnopqrstuv", "https://hooks.slack.com/services/T000/B000/XXXX",
+	} {
+		if got := String("value = \"" + secret + "\""); strings.Contains(got, secret) {
+			t.Errorf("not redacted: %q -> %q", secret, got)
+		}
+	}
+}

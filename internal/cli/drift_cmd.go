@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"driftguard/internal/assist"
 	"driftguard/internal/backup"
 	"driftguard/internal/cloudauth"
 	"driftguard/internal/config"
@@ -19,6 +20,7 @@ import (
 	"driftguard/internal/loop"
 	"driftguard/internal/repograph"
 	"driftguard/internal/resolve"
+	"driftguard/internal/verify"
 )
 
 func init() {
@@ -48,6 +50,7 @@ type driftOpts struct {
 	UseLLM      bool
 	SkipLint    bool
 	ImportIDs   map[string]string
+	TokenBudget int
 }
 
 // driftReport is the structured outcome of a drift run.
@@ -122,7 +125,8 @@ func runDrift(ctx context.Context, args []string) error {
 func bindDriftFlags(fs *flag.FlagSet, opts *driftOpts, importIDs *stringSliceFlag) {
 	fs.IntVar(&opts.MaxAttempts, "max-attempts", 3, "max codify -> fmt/validate/plan iterations per unit")
 	fs.BoolVar(&opts.Preview, "preview", false, "show the exact edits as a unified diff; write nothing")
-	fs.BoolVar(&opts.UseLLM, "llm", false, "consult the configured model for drift the deterministic codifier cannot place (redacted)")
+	fs.BoolVar(&opts.UseLLM, "llm", false, "let the configured model PROPOSE edits for drift the deterministic codifier cannot place; kept only if lint+validate+plan pass and drift shrinks (redacted context)")
+	fs.IntVar(&opts.TokenBudget, "token-budget", 40000, "max estimated model tokens per run (input+output); cached answers cost 0")
 	fs.BoolVar(&opts.SkipLint, "skip-lint", false, "skip the lint gate (NOT recommended; the gate blocks edits that introduce errors)")
 	fs.Var(importIDs, "import-id", "ADDRESS=ID: write an import{} block for a resource the plan would create but that already exists (repeatable)")
 }
@@ -179,16 +183,17 @@ func executeDrift(ctx context.Context, opts driftOpts) (*driftReport, error) {
 		rep.Before = lint.Gate(ctx, g, root, units, gateOpt)
 	}
 
-	var assist loop.Assist
+	var llmClient *llm.Client
 	if opts.UseLLM {
 		cfg, cerr := config.Load(opts.Path)
 		if cerr != nil {
 			return nil, cerr
 		}
-		if p, perr := llm.NewProvider(cfg.LLM); perr != nil {
+		if p, perr := newLLMProvider(cfg.LLM); perr != nil {
 			fmt.Fprintf(defaultApp.errOut, "note: --llm requested but disabled: %v\n", perr)
 		} else {
-			assist = llm.NewAdvisory(p)
+			llmClient = &llm.Client{P: p, Budget: &llm.Budget{Limit: opts.TokenBudget},
+				CacheDir: filepath.Join(root, ".driftguard", "cache", "llm")}
 		}
 	}
 
@@ -243,14 +248,22 @@ func executeDrift(ctx context.Context, opts driftOpts) (*driftReport, error) {
 			res.Outcome = loop.Outcome{Unit: u.Dir, Resolutions: resolver(det.Findings)}
 		default:
 			oc, err := loop.Run(ctx, r, g.Tool, dir, u.Dir, det.Findings,
-				loop.Options{MaxAttempts: opts.MaxAttempts, UseLLM: opts.UseLLM, Backup: bk, Resolve: resolver}, assist)
+				loop.Options{MaxAttempts: opts.MaxAttempts, Backup: bk, Resolve: resolver}, nil)
 			if err != nil {
 				fail(u.Dir, err)
 				continue
 			}
+			if !oc.Converged && llmClient != nil {
+				oc = assistUnit(ctx, llmClient, rep, g, root, u, r, bk, gateOpt, opts, oc)
+			}
 			res.Outcome = oc
 		}
 		rep.Results = append(rep.Results, res)
+	}
+
+	if llmClient != nil {
+		fmt.Fprintf(defaultApp.errOut, "model usage: %d call(s), %d cache hit(s), ~%d of %d budgeted tokens\n",
+			llmClient.Calls, llmClient.Hits, llmClient.Budget.Used, llmClient.Budget.Limit)
 	}
 
 	// Lint gate, after: an edit that introduces a NEW error is rolled back.
@@ -374,4 +387,63 @@ func parseImportIDs(vals []string) (map[string]string, error) {
 		ids[addr] = id
 	}
 	return ids, nil
+}
+
+// newLLMProvider builds the model provider; tests swap in a stub.
+var newLLMProvider = llm.NewProvider
+
+// assistUnit runs one gated model attempt on the drift a unit still has after
+// deterministic codify. The edit is kept only if lint shows no new errors, the
+// configuration stays valid, and the remaining drift strictly shrinks.
+func assistUnit(ctx context.Context, c *llm.Client, rep *driftReport, g *repograph.Graph, root string, u repograph.Unit,
+	r engine.Runner, bk *backup.Set, gateOpt lint.GateOptions, opts driftOpts, oc loop.Outcome) loop.Outcome {
+	var left []drift.Finding
+	seen := map[string]bool{}
+	for _, res := range oc.Resolutions {
+		if res.Action == resolve.ActionCodified || res.Action == resolve.ActionSkipped || seen[res.Finding.Address] {
+			continue
+		}
+		seen[res.Finding.Address] = true
+		left = append(left, res.Finding)
+	}
+	if len(left) == 0 {
+		return oc
+	}
+	ar := assist.Run(ctx, assist.RunOptions{
+		Client: c, Graph: g, Root: root, Unit: u.Dir, Findings: left, Backup: bk,
+		Gate: func(ctx context.Context) (int, error) {
+			if opts.SkipLint {
+				return 0, nil
+			}
+			after := lint.Gate(ctx, g, root, []repograph.Unit{u}, gateOpt)
+			return len(newErrors(rep.Before, after)), nil
+		},
+		Replan: func(ctx context.Context) (int, bool, error) {
+			vr, err := verify.Verify(ctx, r)
+			if err != nil {
+				return 0, false, err
+			}
+			if !vr.Valid {
+				return 0, false, nil
+			}
+			if vr.PlanClean {
+				return 0, true, nil
+			}
+			d, err := drift.Detect(ctx, r, u.Dir)
+			return len(d.Findings), true, err
+		},
+	})
+	if !ar.Applied {
+		fmt.Fprintf(defaultApp.errOut, "unit %s: model assist: %s\n", u.Dir, ar.Reason)
+		return oc
+	}
+	oc.Resolutions = append(oc.Resolutions, resolve.Resolution{
+		Finding: drift.Finding{Unit: u.Dir, Address: "(model-proposed edit)"},
+		Action:  resolve.ActionCodified, Files: ar.Files, Diff: ar.Diff,
+		Reason: "model edit passed lint + validate + plan: " + ar.Explanation,
+	})
+	if ar.Converged {
+		oc.Converged, oc.Escalated, oc.Reason = true, false, ""
+	}
+	return oc
 }

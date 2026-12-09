@@ -35,6 +35,14 @@ func newOllama(model, baseURL string) *ollama {
 func (o *ollama) Name() string { return "ollama" }
 
 func (o *ollama) Suggest(ctx context.Context, req Request) (Suggestion, error) {
+	text, err := o.Complete(ctx, req)
+	if err != nil {
+		return Suggestion{}, err
+	}
+	return parseSuggestion(text), nil
+}
+
+func (o *ollama) Complete(ctx context.Context, req Request) (string, error) {
 	payload := map[string]any{
 		"model":  o.model,
 		"stream": false,
@@ -48,17 +56,17 @@ func (o *ollama) Suggest(ctx context.Context, req Request) (Suggestion, error) {
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.baseURL+"/api/chat", bytes.NewReader(body))
 	if err != nil {
-		return Suggestion{}, err
+		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := o.hc.Do(httpReq)
 	if err != nil {
-		return Suggestion{}, fmt.Errorf("ollama request: %w", err)
+		return "", fmt.Errorf("ollama request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Suggestion{}, fmt.Errorf("ollama returned status %d", resp.StatusCode)
+		return "", fmt.Errorf("ollama returned status %d", resp.StatusCode)
 	}
 
 	var out struct {
@@ -67,9 +75,9 @@ func (o *ollama) Suggest(ctx context.Context, req Request) (Suggestion, error) {
 		} `json:"message"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return Suggestion{}, fmt.Errorf("decoding ollama response: %w", err)
+		return "", fmt.Errorf("decoding ollama response: %w", err)
 	}
-	return parseSuggestion(out.Message.Content), nil
+	return out.Message.Content, nil
 }
 
 // newHTTPClient returns an HTTP client with a TLS floor and sane timeout,
