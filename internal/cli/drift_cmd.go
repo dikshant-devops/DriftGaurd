@@ -26,7 +26,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "drift",
-		Summary: "Pull live infrastructure values into code until plan shows 0 changes (uses the init graph; never applies)",
+		Summary: "Pull live values into code until plan shows 0 changes (never applies)",
 		Run:     runDrift,
 	})
 }
@@ -250,7 +250,7 @@ func executeDrift(ctx context.Context, opts driftOpts) (*driftReport, error) {
 		case !det.HasDrift:
 			res.Outcome = loop.Outcome{Unit: u.Dir, Converged: true}
 		case opts.Preview:
-			res.Outcome = loop.Outcome{Unit: u.Dir, Resolutions: resolver(det.Findings)}
+			res.Outcome = loop.Outcome{Unit: u.Dir, Resolutions: resolver(det.Findings), Preview: true}
 		default:
 			oc, err := loop.Run(ctx, r, g.Tool, dir, u.Dir, det.Findings,
 				loop.Options{MaxAttempts: opts.MaxAttempts, Backup: bk, Resolve: resolver}, nil)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -78,6 +79,8 @@ func (v *Verifier) Verify(ctx context.Context, p Profile) (Result, error) {
 	switch p.Cloud {
 	case "aws":
 		return v.verifyAWS(ctx, p)
+	case "sim":
+		return verifySim(p)
 	default:
 		return v.verifyGCP(ctx, p)
 	}
@@ -385,4 +388,34 @@ func (r Result) ApplyToProcess() error {
 		}
 	}
 	return nil
+}
+
+// verifySim is the local simulation identity: instead of proving a cloud
+// identity read-only, it removes every route to a real cloud. All credential
+// variables are scrubbed (ApplyToProcess), AWS/GCP config files and instance
+// metadata are disabled, and the only optional endpoint is a loopback emulator
+// using its public throwaway test keys. A provider that needs real credentials
+// therefore fails instead of reaching a cloud.
+func verifySim(p Profile) (Result, error) {
+	gcloudDir := filepath.Join(os.TempDir(), "driftguard-sim-gcloud")
+	if err := os.MkdirAll(gcloudDir, 0o700); err != nil {
+		return Result{}, err
+	}
+	set := map[string]string{
+		"AWS_CONFIG_FILE":             os.DevNull,
+		"AWS_SHARED_CREDENTIALS_FILE": os.DevNull,
+		"AWS_EC2_METADATA_DISABLED":   "true",
+		"CLOUDSDK_CONFIG":             gcloudDir,
+		"GCE_METADATA_HOST":           "127.0.0.1:9",
+		"GCE_METADATA_IP":             "127.0.0.1:9",
+	}
+	principal := "local simulator (no cloud credentials)"
+	if p.Endpoint != "" {
+		set["AWS_ENDPOINT_URL"] = p.Endpoint
+		set["AWS_ACCESS_KEY_ID"] = "test"
+		set["AWS_SECRET_ACCESS_KEY"] = "test"
+		set["AWS_REGION"] = "us-east-1"
+		principal = "local emulator at " + p.Endpoint + " (test keys only)"
+	}
+	return Result{Cloud: "sim", Principal: principal, ReadOnly: true, Set: set}, nil
 }

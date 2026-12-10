@@ -47,6 +47,7 @@ type Outcome struct {
 	Reason      string               `json:"reason,omitempty"`
 	Resolutions []resolve.Resolution `json:"resolutions"`
 	Diagnostics []string             `json:"diagnostics,omitempty"`
+	Preview     bool                 `json:"preview,omitempty"` // edits computed but not written
 }
 
 // Run executes the loop for one unit. initial is the drift found by the caller

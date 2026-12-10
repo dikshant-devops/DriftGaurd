@@ -15,7 +15,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "init",
-		Summary: "Scan a repo, detect the IaC tool, and save its context graph (units, envs, modules, provenance)",
+		Summary: "Parse the repo and save its context graph (units, envs, modules, provenance)",
 		Run:     runInit,
 	})
 }

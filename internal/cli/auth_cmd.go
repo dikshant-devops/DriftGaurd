@@ -12,7 +12,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "auth",
-		Summary: "Configure and verify the READ-ONLY cloud identity used to read state and plan (aws|gcp|status|check|use|logout)",
+		Summary: "Configure and verify the read-only cloud identity (aws|gcp|sim|status|check|use|logout)",
 		Run:     runAuth,
 	})
 }
@@ -23,9 +23,13 @@ var newVerifier = cloudauth.NewVerifier
 // requireReadOnly verifies the active identity and isolates it in this
 // process's environment so terraform/terragrunt see only it. Tests swap it.
 var requireReadOnly = func(ctx context.Context) (cloudauth.Result, error) {
-	v, err := newVerifier()
-	if err != nil {
-		return cloudauth.Result{}, err
+	v := &cloudauth.Verifier{}
+	if st, err := cloudauth.Load(); err == nil {
+		if p, ok := st.ActiveProfile(); !ok || p.Cloud != "sim" {
+			if v, err = newVerifier(); err != nil {
+				return cloudauth.Result{}, err
+			}
+		}
 	}
 	res, _, err := cloudauth.RequireReadOnly(ctx, v)
 	if err != nil {
@@ -39,11 +43,15 @@ var requireReadOnly = func(ctx context.Context) (cloudauth.Result, error) {
 
 func runAuth(ctx context.Context, args []string) error {
 	sub := "status"
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(defaultApp.errOut, authUsage)
+		return nil
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub, args = args[0], args[1:]
 	}
 	switch sub {
-	case "aws", "gcp":
+	case "aws", "gcp", "sim":
 		return runAuthAdd(ctx, sub, args)
 	case "status":
 		return runAuthStatus()
@@ -99,7 +107,13 @@ func runAuth(ctx context.Context, args []string) error {
 const authUsage = `Usage:
   driftguard auth aws [--name N] (--profile P | --role-arn ARN [--external-id X] [--profile SOURCE] | --web-identity [--role-arn ARN]) [--region R] [--state-bucket B]
   driftguard auth gcp [--name N] (--key-file /abs/sa.json | --impersonate SA_EMAIL | --wif-config /abs/cfg.json) --project P [--state-bucket B]
+  driftguard auth sim [--name N] [--endpoint http://localhost:4566]
   driftguard auth status | check | use NAME | logout [NAME]
+
+'auth sim' is for local simulation (examples/simulation, scripts/simulate.sh):
+no cloud credentials at all — every credential variable, config file and
+metadata endpoint is removed, optionally pointing AWS at a loopback emulator
+such as LocalStack with its throwaway test keys.
 
 DriftGuard only ever READS: it refuses to plan unless the identity is proven
 read-only (AWS IAM policy simulation / GCP testIamPermissions over a sample of
@@ -111,10 +125,16 @@ write permissions, including writes to the state bucket). Only references
 func runAuthAdd(ctx context.Context, cloud string, args []string) error {
 	fs := defaultApp.flagSet("auth " + cloud)
 	p := cloudauth.Profile{Cloud: cloud}
-	fs.StringVar(&p.Name, "name", "default", "profile name")
+	defName := "default"
+	if cloud == "sim" {
+		defName = "sim"
+	}
+	fs.StringVar(&p.Name, "name", defName, "profile name")
 	fs.StringVar(&p.StateBucket, "state-bucket", "", "state bucket to verify (no write, can read)")
 	var skipVerify bool
-	if cloud == "aws" {
+	if cloud == "sim" {
+		fs.StringVar(&p.Endpoint, "endpoint", "", "optional loopback emulator endpoint (e.g. LocalStack http://localhost:4566)")
+	} else if cloud == "aws" {
 		fs.StringVar(&p.AWSProfile, "profile", "", "named AWS CLI profile (or the source profile for --role-arn)")
 		fs.StringVar(&p.RoleARN, "role-arn", "", "read-only IAM role to assume")
 		fs.StringVar(&p.ExternalID, "external-id", "", "external ID for --role-arn")
@@ -141,9 +161,12 @@ func runAuthAdd(ctx context.Context, cloud string, args []string) error {
 	st.Profiles[p.Name] = p
 	st.Active = p.Name
 	if !skipVerify {
-		v, err := newVerifier()
-		if err != nil {
-			return err
+		v := &cloudauth.Verifier{}
+		if cloud != "sim" {
+			var err error
+			if v, err = newVerifier(); err != nil {
+				return err
+			}
 		}
 		res, err := v.Verify(ctx, p)
 		if err != nil {

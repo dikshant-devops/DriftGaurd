@@ -15,7 +15,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "lint",
-		Summary: "Check units and modules: built-in best-practice rules + terraform/terragrunt fmt, tflint, checkov/trivy",
+		Summary: "Lint units and modules (built-in rules + fmt, tflint, terragrunt, checkov/trivy)",
 		Run:     runLint,
 	})
 }

@@ -20,7 +20,7 @@ LDFLAGS := -s -w \
 
 PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
-.PHONY: all build test vet fmt-check vulncheck deps-check tidy check dist clean
+.PHONY: all build test vet fmt-check vulncheck deps-check tidy check dist clean simulate
 
 all: check build
 
@@ -51,6 +51,11 @@ deps-check:
 
 tidy:
 	$(GO) mod tidy
+
+# End-to-end drift simulation with the real terraform binary: no cloud, no
+# credentials, no network (examples/simulation).
+simulate:
+	GO='$(GO)' ./scripts/simulate.sh
 
 # Full gate run in CI.
 check: vet fmt-check deps-check test

@@ -127,23 +127,52 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	}
 }
 
+// commandGroups orders the top-level help by workflow. Every registered
+// command must appear here (TestEveryCommandHasHelpAndGroup enforces it).
+var commandGroups = []struct {
+	title string
+	names []string
+}{
+	{"Get started", []string{"init", "context", "doctor"}},
+	{"Harness (Terraform / OpenTofu / Terragrunt)", []string{"lint", "drift", "ci", "review", "generate"}},
+	{"Identity & models", []string{"auth", "models"}},
+	{"Detect & monitor", []string{"detect", "guard", "baseline", "status", "ack", "ignore"}},
+	{"Codify & verify", []string{"resolve", "verify", "revert"}},
+	{"Scaffold & config", []string{"build", "config", "version"}},
+}
+
 func (a *App) usage() {
-	fmt.Fprint(a.errOut, "DriftGuard — IaC drift detection & resolution (Terraform, Terragrunt)\n\n")
-	fmt.Fprint(a.errOut, "Usage:\n  driftguard <command> [flags]\n\nCommands:\n")
+	fmt.Fprint(a.errOut, "DriftGuard — IaC drift harness for Terraform, OpenTofu and Terragrunt (never applies)\n\n")
+	fmt.Fprint(a.errOut, "Usage:\n  driftguard <command> [flags]\n")
 
-	names := make([]string, 0, len(a.commands))
-	for n := range a.commands {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-
+	listed := map[string]bool{}
 	tw := tabwriter.NewWriter(a.errOut, 0, 2, 2, ' ', 0)
-	for _, n := range names {
-		fmt.Fprintf(tw, "  %s\t%s\n", n, a.commands[n].Summary)
+	for _, grp := range commandGroups {
+		fmt.Fprintf(tw, "\n%s:\n", grp.title)
+		for _, n := range grp.names {
+			if c, ok := a.commands[n]; ok {
+				fmt.Fprintf(tw, "  %s\t%s\n", n, c.Summary)
+				listed[n] = true
+			}
+		}
+	}
+	var other []string
+	for n := range a.commands {
+		if !listed[n] {
+			other = append(other, n)
+		}
+	}
+	sort.Strings(other)
+	if len(other) > 0 {
+		fmt.Fprint(tw, "\nOther:\n")
+		for _, n := range other {
+			fmt.Fprintf(tw, "  %s\t%s\n", n, a.commands[n].Summary)
+		}
 	}
 	tw.Flush()
 
-	fmt.Fprint(a.errOut, "\nRun 'driftguard <command> -h' for command-specific help.\n")
+	fmt.Fprint(a.errOut, "\nTypical flow: init -> lint -> auth aws|gcp -> drift --preview -> drift -> ci --pr\n")
+	fmt.Fprint(a.errOut, "Run 'driftguard <command> -h' for command-specific help.\n")
 	fmt.Fprint(a.errOut, "Safety: notify-only — DriftGuard never applies changes to your cloud.\n")
 }
 

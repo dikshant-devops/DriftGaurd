@@ -30,6 +30,10 @@ type Profile struct {
 	WIFConfig   string `json:"wif_config,omitempty"`  // external-account config path
 	Project     string `json:"project,omitempty"`
 
+	// Simulation (cloud "sim"): no cloud credentials at all; optional loopback
+	// emulator endpoint (e.g. LocalStack) with its throwaway test keys.
+	Endpoint string `json:"endpoint,omitempty"`
+
 	// Both
 	StateBucket string `json:"state_bucket,omitempty"` // checked for write access explicitly
 
@@ -157,8 +161,21 @@ func (p Profile) Validate() error {
 				return fmt.Errorf("gcp: %q must be an absolute path", f)
 			}
 		}
+	case "sim":
+		if p.Endpoint != "" && !loopback(p.Endpoint) {
+			return fmt.Errorf("sim: --endpoint must be a loopback URL (http://localhost:4566 or http://127.0.0.1:...), got %q", p.Endpoint)
+		}
 	default:
-		return fmt.Errorf("unknown cloud %q (aws|gcp)", p.Cloud)
+		return fmt.Errorf("unknown cloud %q (aws|gcp|sim)", p.Cloud)
 	}
 	return nil
+}
+
+func loopback(u string) bool {
+	for _, pre := range []string{"http://localhost", "http://127.0.0.1", "http://[::1]", "https://localhost", "https://127.0.0.1"} {
+		if strings.HasPrefix(u, pre) {
+			return true
+		}
+	}
+	return false
 }

@@ -21,7 +21,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "generate",
-		Summary: "Create a module (optionally wrapping a pinned registry module) or add a module to an environment, validated before writing",
+		Summary: "Create a module (optionally from the registry) or add one to an environment",
 		Run:     runGenerate,
 	})
 }
@@ -44,6 +44,9 @@ sibling environment. Output is formatted, linted, and never overwrites files.
 func runGenerate(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprint(defaultApp.errOut, generateUsage)
+		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+			return Exit(ExitOK, nil)
+		}
 		return Exit(ExitError, nil)
 	}
 	sub, rest := args[0], args[1:]

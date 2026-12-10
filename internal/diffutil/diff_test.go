@@ -1,6 +1,7 @@
 package diffutil
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,29 @@ func TestUnifiedPureInsertion(t *testing.T) {
 	d := Unified("a", "b", a, b)
 	if !strings.Contains(d, "+line2") {
 		t.Errorf("expected inserted line:\n%s", d)
+	}
+}
+
+// TestSeparateHunksForDistantEdits: two edits far apart produce two small
+// hunks, and unchanged lines between them are never shown as -/+.
+func TestSeparateHunksForDistantEdits(t *testing.T) {
+	var a, b []string
+	for i := 1; i <= 30; i++ {
+		a = append(a, fmt.Sprintf("line %d", i))
+		b = append(b, fmt.Sprintf("line %d", i))
+	}
+	b[2] = "line 3 CHANGED"
+	b[25] = "line 26 CHANGED"
+	d := Unified("f", "f", []byte(strings.Join(a, "\n")+"\n"), []byte(strings.Join(b, "\n")+"\n"))
+	if strings.Count(d, "@@ ") != 2 {
+		t.Fatalf("want 2 hunks:\n%s", d)
+	}
+	for _, l := range strings.Split(d, "\n") {
+		if (strings.HasPrefix(l, "-line") || strings.HasPrefix(l, "+line")) && !strings.Contains(l, "line 3") && !strings.Contains(l, "line 26") {
+			t.Fatalf("unchanged line marked as changed: %q\n%s", l, d)
+		}
+	}
+	if !strings.Contains(d, "@@ -1,6 +1,6 @@") || !strings.Contains(d, "@@ -23,7 +23,7 @@") {
+		t.Errorf("hunk headers:\n%s", d)
 	}
 }

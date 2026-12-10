@@ -16,7 +16,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "review",
-		Summary: "Evaluate the repo against IaC best practices and print prioritized improvements (optionally with a model)",
+		Summary: "Best-practice review with prioritized fixes (optionally with a model)",
 		Run:     runReview,
 	})
 }

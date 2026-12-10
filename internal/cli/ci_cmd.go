@@ -15,7 +15,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "ci",
-		Summary: "CI mode: drift-fix one component and open a GitHub/GitLab PR whose plan shows 0 changes",
+		Summary: "Drift-fix one component and open a GitHub/GitLab PR whose plan shows 0 changes",
 		Run:     runCI,
 	})
 }

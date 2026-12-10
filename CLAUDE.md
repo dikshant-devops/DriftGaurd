@@ -35,6 +35,13 @@ How the test sandbox works:
 - **Guard:** every test package has `func TestMain(m *testing.M) { sandbox.Main(m) }`, which refuses to run otherwise. New test packages must add it; `TestEveryTestPackageIsSandboxed` enforces this.
 - **No sockets:** tests must not open sockets (no `httptest.NewServer`). Use `internal/sandbox/memhttp` plus the package's swappable HTTP client constructor (`notify.httpClient`, `llm.newHTTPClient`).
 
+End-to-end check with the real binaries (no cloud), using `make simulate` (`scripts/simulate.sh`):
+- **What it does:** runs `init → lint → auth sim → drift --preview → drift`, then requires a real `terraform plan -detailed-exitcode` to exit 0. It runs on a temp copy of `examples/simulation/terraform`.
+- **Why it needs no cloud:** the example uses Terraform's built-in `terraform_data`, so no provider is downloaded. "Live infra" is a seeded state file that differs from the code.
+- **Isolation:** it runs under `env -i` with a temp HOME.
+- **`auth sim`:** a simulation identity that removes all cloud credentials, config files and metadata endpoints. An optional `--endpoint` is allowed only for a loopback emulator such as LocalStack.
+- **CI:** the `simulate` job in `ci.yml` runs this on every push.
+
 Environment quirks:
 - **Never use `./...`.** The repo lives under `~/Documents`, where macOS TCC blocks listing the module root. Use explicit paths (`./cmd/... ./internal/...`, which is the Makefile's `$(PKGS)`). `go mod tidy` can fail for the same reason.
 - If `make` dies with `getcwd: Operation not permitted`, run the `test` recipe from the Makefile verbatim (see AGENTS.md).

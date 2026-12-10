@@ -348,6 +348,15 @@ func anyUnresolved(outcomes []loop.Outcome) bool {
 
 // resolveStatus renders one unit's terminal state for the summary.
 func resolveStatus(oc loop.Outcome) string {
+	if oc.Preview {
+		n := 0
+		for _, r := range oc.Resolutions {
+			if r.Action == resolve.ActionCodified {
+				n++
+			}
+		}
+		return fmt.Sprintf("preview: %d edit(s) proposed, nothing written", n)
+	}
 	switch {
 	case oc.Escalated:
 		return "ESCALATED: " + oc.Reason

@@ -231,3 +231,20 @@ func TestApplyToProcessIsolatesIdentity(t *testing.T) {
 		t.Fatal("child processes must see only the verified identity")
 	}
 }
+
+func TestSimIdentityRemovesCloudAccess(t *testing.T) {
+	res, err := (&Verifier{}).Verify(context.Background(), Profile{Name: "sim", Cloud: "sim"})
+	if err != nil || !res.ReadOnly || res.Set["AWS_SHARED_CREDENTIALS_FILE"] != os.DevNull || res.Set["AWS_EC2_METADATA_DISABLED"] != "true" {
+		t.Fatalf("sim result = %+v, %v", res, err)
+	}
+	if _, ok := res.Set["AWS_ACCESS_KEY_ID"]; ok {
+		t.Error("plain sim must not set any access key")
+	}
+	if err := (Profile{Cloud: "sim", Endpoint: "https://sts.amazonaws.com"}).Validate(); err == nil {
+		t.Error("sim endpoint must be loopback only")
+	}
+	res, err = (&Verifier{}).Verify(context.Background(), Profile{Name: "ls", Cloud: "sim", Endpoint: "http://localhost:4566"})
+	if err != nil || res.Set["AWS_ENDPOINT_URL"] != "http://localhost:4566" || res.Set["AWS_ACCESS_KEY_ID"] != "test" {
+		t.Fatalf("emulator sim = %+v, %v", res, err)
+	}
+}

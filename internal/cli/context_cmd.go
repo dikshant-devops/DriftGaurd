@@ -13,7 +13,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "context",
-		Summary: "Show the saved repository graph (tree, json, or mermaid) and trace attribute provenance",
+		Summary: "Show the repo graph (tree|json|mermaid) and trace where a value is defined",
 		Run:     runContext,
 	})
 }

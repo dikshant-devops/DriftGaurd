@@ -30,4 +30,21 @@ jobs:
       - name: Static build
         run: make build
       - name: Shellcheck installer
-        run: shellcheck scripts/install.sh scripts/deps-check.sh scripts/sandbox-test.sh
+        run: shellcheck scripts/install.sh scripts/deps-check.sh scripts/sandbox-test.sh scripts/simulate.sh
+
+  simulate:
+    # End-to-end drift simulation with the real terraform binary: built-in
+    # terraform_data only, local state, no cloud credentials, no providers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+      - name: Drift simulation (init -> auth sim -> drift -> plan shows 0 changes)
+        run: make simulate

@@ -15,7 +15,7 @@ import (
 func init() {
 	register(&Command{
 		Name:    "doctor",
-		Summary: "Check the local setup: tools on PATH, repo graph freshness, read-only identity, model profile",
+		Summary: "Check tools, graph freshness, read-only identity and model setup",
 		Run:     runDoctor,
 	})
 }

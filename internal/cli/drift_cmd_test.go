@@ -109,8 +109,8 @@ func TestDriftPreviewWritesNothing(t *testing.T) {
 	if string(tfvars) != "size = \"t3.micro\"\n" {
 		t.Errorf("preview modified tfvars: %q", tfvars)
 	}
-	if !strings.Contains(out.String(), `+size = "t3.large"`) {
-		t.Errorf("preview should show the diff:\n%s", out.String())
+	if !strings.Contains(out.String(), `+size = "t3.large"`) || !strings.Contains(out.String(), "preview: 1 edit(s) proposed, nothing written") {
+		t.Errorf("preview should show the diff and a preview status:\n%s", out.String())
 	}
 }
 
