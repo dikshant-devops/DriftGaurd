@@ -12,6 +12,74 @@ deps, no cloud in build/test). Read alongside `AGENTS.md`.
 > deliberately-scoped depth/polish (see the per-track "Remaining (minor)" notes
 > and the A5 agentic-LLM decision) — none of it blocks use.
 
+> **Update (2026-12-12): Harness track (H) — DriftGuard is now an IaC harness.**
+> See the section below. The A5 decision changed: the LLM may now propose edits,
+> but only behind the validation gate (`internal/assist`). It is still never
+> applied to cloud infrastructure.
+
+## Track H — IaC harness (2026-12)
+
+Done, verified by the sandboxed suite and the real-terraform simulation
+(`make simulate`):
+- [x] **H0 — Sandboxed testing:**
+  - `scripts/sandbox-test.sh` plus a `sandbox.Main` guard in every test package
+    (socket-free `memhttp`)
+  - Claude settings deny credential reads and mutating commands
+- [x] **H1 — Correctness:**
+  - normal-plan codify writes the LIVE value
+  - module-scoped findings never edit root blocks
+  - verify is ordered and records errors per unit
+- [x] **H2 — Context graph:**
+  - `init` → `graph.json`, `context` (tree/json/mermaid, `--trace`)
+  - `--env`/`--component` selectors and `--changed-since`
+- [x] **H3 — Lint gate:**
+  - DG001–DG012 built-in rules
+  - tflint, terragrunt hcl, checkov/trivy, fmt -check and opt-in validate through the
+    allowlisted `ToolExec`
+- [x] **H4 — Read-only identity:**
+  - `auth aws|gcp|sim` with IAM simulation / testIamPermissions (including the state
+    bucket)
+  - process credential isolation
+- [x] **H5 — Drift codify:**
+  - `drift`: graph-traced edits to a literal, local, tfvars entry, module argument,
+    variable default or Terragrunt input/local, with fan-out safety
+  - `import {}` blocks, lint-gate rollback, preview, revert
+- [x] **H6 — CI PRs:**
+  - `ci --pr` for GitHub and GitLab, opened only on a plan with 0 changes
+  - the Action's `mode: fix` and a GitLab template
+- [x] **H7 — Models:**
+  - `models add|use|remove`: anthropic, openai, gemini, openai-compatible, ollama
+  - keys stored 0600 in the user config dir
+- [x] **H8 — Gated model edits:**
+  - `--llm`: structured edits kept only if lint, validate and plan pass and drift shrinks
+  - token budget, response cache, stronger redaction
+- [x] **H9 — `review`:** a prioritized best-practice report (graph checks RV001–RV007).
+- [x] **H10 — `generate module|add`:**
+  - registry-referenced module wrappers and environment wiring
+  - output is linted before it is kept
+- [x] **H11 — Polish:**
+  - `doctor`, mandatory installer checksums
+  - grouped help, with every `<cmd> -h` exiting 0
+  - LCS diffs
+  - `make simulate` plus its CI job
+
+Remaining:
+- **Spacelift-inspired additions:**
+  - policy-as-code DSL (deny/warn over plan JSON)
+  - per-unit PR status checks and sticky PR comments
+  - infracost cost delta
+  - notification routing rules
+  - resource provenance report (git blame)
+  - `driftguard test` (terraform/tofu test wrapper)
+  - environment profiles
+  - schedule templates
+  - OIDC trust-scope check
+- **Other:**
+  - `self-update`
+  - a Terragrunt simulation
+  - an end-to-end CLI test of `drift --llm`
+  - a real-cloud manual end-to-end run on a sandbox account
+
 ## Snapshot (2026-08)
 
 The core is strong and honest: notify-only is test-enforced, governed-deps is
